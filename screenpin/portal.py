@@ -45,8 +45,39 @@ def forget_capture(identity):
     return True
 
 
-def screenshot(callback):
-    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+APP_ID = 'io.github.wzukhh.ScreenPin'
+
+
+def capture_connection():
+    # GTK can use the shared connection before capture. The registry requires
+    # Register to be the first portal call on this specific connection.
+    bus = Gio.DBusConnection.new_for_address_sync(
+        Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None),
+        Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT |
+        Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+    try:
+        bus.call_sync(PORTAL, PATH, 'org.freedesktop.host.portal.Registry', 'Register',
+                      GLib.Variant('(sa{sv})', (APP_ID, {})), None,
+                      Gio.DBusCallFlags.NONE, 3000, None)
+    except GLib.Error:
+        bus.close_sync(None)
+        raise
+    return bus
+
+
+def has_capture_permission(bus):
+    store = 'org.freedesktop.impl.portal.PermissionStore'
+    try:
+        reply = bus.call_sync(store, '/org/freedesktop/impl/portal/PermissionStore',
+                              store, 'GetPermission',
+                              GLib.Variant('(sss)', ('screenshot', 'screenshot', APP_ID)),
+                              None, Gio.DBusCallFlags.NONE, 3000, None)
+        return 'yes' in reply.unpack()[0]
+    except GLib.Error:
+        return False
+
+
+def screenshot(bus, callback):
     token = 'screenpin_' + uuid.uuid4().hex
     sender = bus.get_unique_name()[1:].replace('.', '_')
     expected = f'{PATH}/request/{sender}/{token}'
@@ -70,7 +101,7 @@ def screenshot(callback):
         elif status == 1:
             finish()
         else:
-            finish(error='无法获取桌面画面，请检查 GNOME 的截图权限。')
+            finish(error=f'GNOME 未提供截图（响应码 {status}）。可在设置 → 应用 → ScreenPin 中检查截图权限。')
 
     def requested(connection, result, *unused):
         try:

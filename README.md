@@ -16,7 +16,7 @@
 git clone https://github.com/wzukhh/screenpin.git
 cd screenpin
 sh build-deb.sh
-sudo apt install ./dist/screenpin_0.4.0_all.deb
+sudo apt install ./dist/screenpin_0.4.1_all.deb
 ```
 
 从应用菜单打开 **ScreenPin**。在“设置 → 键盘 → 自定义快捷键”中，可将 `screenpin --capture` 绑定到 F1，将 `screenpin --paste` 绑定到 F3。如果按键已被占用，可以换成其他可用的键。编辑窗口中的 Ctrl+C、Ctrl+S、Ctrl+T、Ctrl+Z 分别用于复制、保存、贴图和撤销。
@@ -57,7 +57,7 @@ Make sure Git is installed, then run:
 git clone https://github.com/wzukhh/screenpin.git
 cd screenpin
 sh build-deb.sh
-sudo apt install ./dist/screenpin_0.4.0_all.deb
+sudo apt install ./dist/screenpin_0.4.1_all.deb
 ```
 
 Open **ScreenPin** from the application menu. To add shortcuts, use **Settings → Keyboard → Custom Shortcuts** and bind `screenpin --capture` to F1 and `screenpin --paste` to F3, or choose available keys. In the editor, Ctrl+C copies, Ctrl+S saves, Ctrl+T pins, and Ctrl+Z undoes the last annotation.

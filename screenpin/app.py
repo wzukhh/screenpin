@@ -728,13 +728,73 @@ class ScreenPin(Gtk.Application):
             finally:
                 self.release()
 
+        try:
+            bus = portal.capture_connection()
+        except GLib.Error as error:
+            complete(None, error.message)
+            return
+
+        def captured(uri, error):
+            try:
+                complete(uri, error)
+            finally:
+                bus.close(None, None, None)
+
         def start():
             try:
-                portal.screenshot(complete)
+                portal.screenshot(bus, captured)
             except GLib.Error as error:
-                complete(None, error.message)
+                captured(None, error.message)
             return GLib.SOURCE_REMOVE
-        GLib.timeout_add(180 if visible else 1, start)
+
+        if portal.has_capture_permission(bus):
+            GLib.timeout_add(180 if visible else 1, start)
+            return
+
+        # GNOME Shell compares the focused desktop ID with the portal caller
+        # before it will display the system permission dialog.
+        prompt = Gtk.MessageDialog(message_type=Gtk.MessageType.INFO,
+                                   text='允许 ScreenPin 获取桌面画面')
+        self.add_window(prompt)
+        prompt.format_secondary_text('点击继续，然后在 GNOME 的截图授权提示中选择允许。')
+        prompt.add_buttons('取消', Gtk.ResponseType.CANCEL, '继续', Gtk.ResponseType.OK)
+        pending = False
+
+        def authorized(uri, error):
+            prompt.destroy()
+            if not uri:
+                captured(None, error)
+                return
+            # The authorization window may be in this first frame. Capture
+            # again after it unmaps, so it cannot appear in the selection.
+            file = Gio.File.new_for_uri(uri)
+            identity = portal.capture_file_identity(file, requested_at_ns)
+            if identity:
+                try:
+                    portal.forget_capture(identity)
+                except OSError:
+                    pass
+            GLib.timeout_add(220, start)
+
+        def respond(dialog, response):
+            nonlocal pending
+            if pending:
+                return
+            if response != Gtk.ResponseType.OK:
+                dialog.destroy()
+                captured(None, None)
+                return
+            pending = True
+            dialog.set_response_sensitive(Gtk.ResponseType.OK, False)
+            dialog.set_response_sensitive(Gtk.ResponseType.CANCEL, False)
+            try:
+                portal.screenshot(bus, authorized)
+            except GLib.Error as error:
+                authorized(None, error.message)
+
+        prompt.connect('response', respond)
+        prompt.show_all()
+        prompt.present()
 
     def pin_current(self):
         if self.window is not None and self.window.picture is not None:
