@@ -8,15 +8,18 @@
 
 点击 **截图** 后，由 GNOME 提供框选界面。截图进入编辑器，可以添加箭头、矩形、画笔、文字和马赛克，完成后复制、保存 PNG 或贴图。贴图支持用左键拖动、滚轮缩放和右键关闭。
 
-## Ubuntu 26.04 安装
+## Ubuntu 26.04 从源码构建并安装
 
-下载或构建 `screenpin_0.1.0_all.deb` 后安装：
+先确认已安装 Git，然后在终端运行：
 
 ```sh
-sudo apt install ./screenpin_0.1.0_all.deb
+git clone https://github.com/wzukhh/screenpin.git
+cd screenpin
+sh build-deb.sh
+sudo apt install ./dist/screenpin_0.1.0_all.deb
 ```
 
-从应用菜单打开 **ScreenPin**。在“设置 → 键盘 → 自定义快捷键”中，可将 `screenpin --capture` 绑定到 F1，将 `screenpin --paste` 绑定到 F3。快捷键需要重用的话，请先检查是否与已有绑定冲突。编辑窗口中的 Ctrl+C、Ctrl+S、Ctrl+T、Ctrl+Z 分别用于复制、保存、贴图和撤销。
+从应用菜单打开 **ScreenPin**。在“设置 → 键盘 → 自定义快捷键”中，可将 `screenpin --capture` 绑定到 F1，将 `screenpin --paste` 绑定到 F3。如果按键已被占用，可以换成其他可用的键。编辑窗口中的 Ctrl+C、Ctrl+S、Ctrl+T、Ctrl+Z 分别用于复制、保存、贴图和撤销。
 
 ## 开发
 
@@ -38,12 +41,15 @@ ScreenPin is a screenshot, annotation, and always-on-top image tool for Ubuntu G
 
 Choose **Capture** to select an area with GNOME's screenshot interface. The editor offers arrows, rectangles, freehand drawing, text, and pixelation. Copy the result, save it as a PNG, or pin it above ordinary application windows. Drag a pin to move it, scroll to zoom, or right-click to close it.
 
-### Installation on Ubuntu 26.04
+### Build and install from source on Ubuntu 26.04
 
-Install the downloaded or locally built package:
+Make sure Git is installed, then run:
 
 ```sh
-sudo apt install ./screenpin_0.1.0_all.deb
+git clone https://github.com/wzukhh/screenpin.git
+cd screenpin
+sh build-deb.sh
+sudo apt install ./dist/screenpin_0.1.0_all.deb
 ```
 
 Open **ScreenPin** from the application menu. To add shortcuts, use **Settings → Keyboard → Custom Shortcuts** and bind `screenpin --capture` to F1 and `screenpin --paste` to F3, or choose available keys. In the editor, Ctrl+C copies, Ctrl+S saves, Ctrl+T pins, and Ctrl+Z undoes the last annotation.
