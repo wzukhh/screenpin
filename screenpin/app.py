@@ -152,11 +152,12 @@ class Editor(Gtk.ApplicationWindow):
         self.add(self.overlay)
         self.update_actions()
 
-    def begin_selection(self, background, monitor, source=None):
+    def begin_selection(self, background, monitor, native_size=None):
         self.desktop_source = Gdk.cairo_surface_create_from_pixbuf(
-            source if source is not None else background, 1, None)
+            background, 1, None)
         self.capture_monitor = monitor
         self.background = background
+        self.native_size = native_size or (background.get_width(), background.get_height())
         self.panel.set_no_show_all(True)
         self.panel.hide()
         self.fullscreen_on_monitor(self.get_screen(), monitor)
@@ -165,14 +166,26 @@ class Editor(Gtk.ApplicationWindow):
 
     def desktop_transform(self):
         area = self.canvas.get_allocation()
-        w, h = self.background.get_width(), self.background.get_height()
+        w, h = self.native_size
         scale = min(area.width / w, area.height / h)
         return scale, (area.width - w * scale) / 2, (area.height - h * scale) / 2
 
     def desktop_point(self, event):
         scale, x, y = self.desktop_transform()
-        return (max(0, min(self.background.get_width(), (event.x - x) / scale)),
-                max(0, min(self.background.get_height(), (event.y - y) / scale)))
+        return (max(0, min(self.native_size[0], (event.x - x) / scale)),
+                max(0, min(self.native_size[1], (event.y - y) / scale)))
+
+    def crop_pixels(self, x, y, w, h):
+        source = self.background
+        sw, sh = source.get_width(), source.get_height()
+        if self.native_size == (sw, sh):
+            return source.new_subpixbuf(x, y, w, h)
+        # Resample only the selected pixels, at the same phase as a full resize.
+        nw, nh = self.native_size
+        result = GdkPixbuf.Pixbuf.new(source.get_colorspace(), source.get_has_alpha(),
+                                      source.get_bits_per_sample(), w, h)
+        source.scale(result, 0, 0, w, h, -x, -y, nw/sw, nh/sh, GdkPixbuf.InterpType.HYPER)
+        return result
 
     def select_region(self, event):
         end = self.desktop_point(event)
@@ -181,7 +194,7 @@ class Editor(Gtk.ApplicationWindow):
         self.anchor = self.selection = None
         if right - x >= 2 and bottom - y >= 2:
             self.crop = x, y
-            self.set_picture(self.background.new_subpixbuf(x, y, right-x, bottom-y))
+            self.set_picture(self.crop_pixels(x, y, right-x, bottom-y))
             self.app.region_selected(self)
             self.tool_buttons['move'].set_active(True)
             self.panel.set_no_show_all(False)
@@ -250,7 +263,7 @@ class Editor(Gtk.ApplicationWindow):
         x,y,r,b = bounds
         end = self.desktop_point(event)
         dx,dy = (round(a-b) for a,b in zip(end,start))
-        w,h = self.background.get_width(), self.background.get_height()
+        w,h = self.native_size
         if (i,j) == (1,1):
             dx,dy = max(-x,min(w-r,dx)), max(-y,min(h-b,dy))
             x,y,r,b = x+dx,y+dy,r+dx,b+dy
@@ -266,7 +279,7 @@ class Editor(Gtk.ApplicationWindow):
                 self.marks = shifted(self.marks)
                 self.history = deque((shifted(m) for m in self.history), maxlen=self.history.maxlen)
         self.crop = x,y
-        self.picture = self.background.new_subpixbuf(x,y,r-x,b-y)
+        self.picture = self.crop_pixels(x,y,r-x,b-y)
         self.overlay.queue_resize()
         self.canvas.queue_draw()
 
@@ -381,12 +394,12 @@ class Editor(Gtk.ApplicationWindow):
             # crop remains the coordinate space for marks and exported files.
             source = self.desktop_source
             cr.save()
-            cr.scale(self.background.get_width() / source.get_width(),
-                     self.background.get_height() / source.get_height())
+            cr.scale(self.native_size[0] / source.get_width(),
+                     self.native_size[1] / source.get_height())
             cr.set_source_surface(source, 0, 0)
             # Sample the frozen desktop once. Fractional nearest-neighbour
             # expansion followed by compositor downsampling distorts fine text.
-            cr.get_source().set_filter(cairo.FILTER_BEST)
+            cr.get_source().set_filter(cairo.FILTER_BILINEAR)
             cr.get_source().set_extend(cairo.EXTEND_PAD)
             cr.rectangle(0, 0, source.get_width(), source.get_height())
             cr.fill()
@@ -786,6 +799,16 @@ class ScreenPin(Gtk.Application):
         self.selectors = []
         self.pin_process = None
         self.pin_files = None
+        self.indicator = None
+        self.shadow_dialog = None
+        self.shadow_path = Path(GLib.get_user_config_dir()) / 'screenpin' / 'shadow-color'
+        self.shadow_color = Gdk.RGBA(0, 0, 0, 1)
+        try:
+            stored = Gdk.RGBA()
+            if stored.parse(self.shadow_path.read_text().strip()):
+                self.shadow_color = stored
+        except (OSError, UnicodeError):
+            pass
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
@@ -801,6 +824,54 @@ class ScreenPin(Gtk.Application):
         """)
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css,
                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def start_indicator(self):
+        if self.indicator is not None:
+            return
+        gi.require_version('AyatanaAppIndicator3', '0.1')
+        from gi.repository import AyatanaAppIndicator3 as Indicator
+        self.indicator = Indicator.Indicator.new(
+            'screenpin', 'io.github.wzukhh.ScreenPin', Indicator.IndicatorCategory.APPLICATION_STATUS)
+        menu = Gtk.Menu()
+        for label, action in [('截图', self.capture), ('贴剪贴板图片', self.paste_clipboard),
+                              ('贴图阴影颜色…', self.choose_shadow), ('退出 ScreenPin', self.quit)]:
+            item = Gtk.MenuItem(label=label)
+            item.connect('activate', lambda _, callback=action: callback())
+            menu.append(item)
+        menu.show_all()
+        self.indicator.set_menu(menu)
+        self.indicator.set_title('ScreenPin')
+        self.indicator.set_status(Indicator.IndicatorStatus.ACTIVE)
+        self.hold()
+
+    def choose_shadow(self):
+        if self.shadow_dialog is not None:
+            self.shadow_dialog.present()
+            return
+        dialog = Gtk.ColorChooserDialog(title='贴图阴影颜色')
+        self.shadow_dialog = dialog
+        self.add_window(dialog)
+        dialog.set_use_alpha(False)
+        dialog.set_rgba(self.shadow_color)
+
+        def respond(_, response):
+            try:
+                if response == Gtk.ResponseType.OK:
+                    color = dialog.get_rgba()
+                    self.shadow_path.parent.mkdir(parents=True, exist_ok=True)
+                    Gio.File.new_for_path(str(self.shadow_path)).replace_contents(
+                        color.to_string().encode(), None, False, Gio.FileCreateFlags.PRIVATE, None)
+                    self.shadow_color = color
+                    if self.pin_process is not None:
+                        self.worker_message({'shadow': color.to_string()})
+            except (OSError, GLib.Error) as error:
+                self.error(str(error))
+            finally:
+                dialog.destroy()
+                self.shadow_dialog = None
+        dialog.connect('response', respond)
+        dialog.show_all()
+        dialog.present()
 
     def editor(self):
         if self.window is None:
@@ -822,6 +893,8 @@ class ScreenPin(Gtk.Application):
             self.show_editor()
 
     def do_command_line(self, command):
+        if not self.get_flags() & Gio.ApplicationFlags.NON_UNIQUE:
+            self.start_indicator()
         args = command.get_arguments()[1:]
         if args == ['--capture']:
             self.capture()
@@ -831,12 +904,11 @@ class ScreenPin(Gtk.Application):
                 return 0
             if self.selectors or self.capturing:
                 return 0
-            had_window = self.window is not None and self.window.get_visible()
-            self.show_editor()
-            def paste(picture):
-                if self.pin(picture) and not had_window:
-                    self.editor().destroy()
-            GLib.timeout_add(300, self.read_clipboard_once, paste)
+            self.paste_clipboard()
+        elif args == ['--tray']:
+            pass
+        elif args == ['--shadow-color']:
+            self.choose_shadow()
         elif len(args) == 1 and not args[0].startswith('-'):
             self.load_image(command.create_file_for_arg(args[0]))
         elif not args:
@@ -844,6 +916,14 @@ class ScreenPin(Gtk.Application):
         else:
             return 2
         return 0
+
+    def paste_clipboard(self):
+        had_window = self.window is not None and self.window.get_visible()
+        self.show_editor()
+        def paste(picture):
+            if self.pin(picture) and not had_window:
+                self.editor().destroy()
+        GLib.timeout_add(300, self.read_clipboard_once, paste)
 
     def error(self, text):
         self.show_editor()
@@ -905,20 +985,17 @@ class ScreenPin(Gtk.Application):
                 r = min(picture.get_width(), round((g.x+g.width-left)*scale))
                 b = min(picture.get_height(), round((g.y+g.height-top)*scale))
                 frame = picture.new_subpixbuf(x, y, r-x, b-y)
-                source = frame
                 size = output_sizes.get((g.x, g.y))
-                # Mutter can compose all monitors at the largest scale. Remove
-                # that extra scaling on lower-DPI outputs. Never invent detail.
-                if size and (r-x, b-y) != size and size[0] <= r-x+1 and size[1] <= b-y+1:
-                    frame = frame.scale_simple(*size, GdkPixbuf.InterpType.HYPER)
-                frames.append((i, frame, source))
+                if size and (size[0] > r-x+1 or size[1] > b-y+1):
+                    size = None
+                frames.append((i, frame, size))
         else:
-            frames = [(0, picture, picture)]
-        for i, frame, source in frames:
+            frames = [(0, picture, None)]
+        for i, frame, size in frames:
             selector = Editor(self)
             self.selectors.append(selector)
             selector.connect('destroy', self.selection_closed)
-            selector.begin_selection(frame, i, source)
+            selector.begin_selection(frame, i, size)
         self.selectors[0].present()
 
     def selection_closed(self, selector):
@@ -1068,6 +1145,10 @@ class ScreenPin(Gtk.Application):
             if self.pin(render.flatten(editor.picture, editor.marks), placement):
                 self.window.close()
 
+    def worker_message(self, payload):
+        self.pin_process.stdin.write((json.dumps(payload) + '\n').encode())
+        self.pin_process.stdin.flush()
+
     def pin(self, picture, placement=None):
         if not os.environ.get('DISPLAY'):
             self.error('当前会话没有可用的 XWayland，无法自动置顶。')
@@ -1085,9 +1166,8 @@ class ScreenPin(Gtk.Application):
             with tempfile.NamedTemporaryFile(dir=self.pin_files.name, suffix='.png', delete=False) as image:
                 path = Path(image.name)
             picture.savev(str(path), 'png', [], [])
-            payload = {'file': str(path), 'placement': placement}
-            self.pin_process.stdin.write((json.dumps(payload) + '\n').encode())
-            self.pin_process.stdin.flush()
+            self.worker_message({'file': str(path), 'placement': placement,
+                                 'shadow': self.shadow_color.to_string()})
             if self.window is not None:
                 self.window.status.set_text('已贴图。右键可关闭贴图。')
             return True

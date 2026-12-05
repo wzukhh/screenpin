@@ -3,6 +3,7 @@ import json
 import math
 import os
 import sys
+import subprocess
 
 import cairo
 import gi
@@ -13,13 +14,19 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
 
 
 class Pin(Gtk.Window):
-    def __init__(self, image, placement=None):
+    def __init__(self, image, placement=None, shadow='black'):
         super().__init__(title='ScreenPin · 贴图')
         self.image = image
         self.base_width = image.get_width()
         self.base_height = image.get_height()
         self.zoom_timer = 0
+        self.shadow_color = Gdk.RGBA()
+        self.shadow_color.parse(shadow)
         self.menu = Gtk.Menu()
+        color = Gtk.MenuItem(label='阴影颜色…')
+        color.connect('activate', lambda *_: subprocess.Popen(
+            [sys.executable, '-m', 'screenpin', '--shadow-color']))
+        self.menu.append(color)
         original = Gtk.MenuItem(label='原始大小（100%）')
         original.connect('activate', self.reset_zoom)
         self.menu.append(original)
@@ -91,7 +98,8 @@ class Pin(Gtk.Window):
             for spread in range(9, 0, -1):
                 self.rounded_box(cr, padding - spread, padding - spread + 2,
                                  width + 2 * spread, height + 2 * spread, spread + 1)
-                cr.set_source_rgba(0, 0, 0, 0.018 + (9 - spread) * 0.003)
+                cr.set_source_rgba(self.shadow_color.red, self.shadow_color.green,
+                                   self.shadow_color.blue, 0.018 + (9 - spread) * 0.003)
                 cr.fill()
 
         cr.translate(padding, padding)
@@ -200,10 +208,15 @@ def run():
         while b'\n' in buffer:
             line, buffer = buffer.split(b'\n', 1)
             message = json.loads(line)
+            if 'file' not in message:
+                for window in windows:
+                    window.shadow_color.parse(message['shadow'])
+                    window.canvas.queue_draw()
+                continue
             path = message['file']
             try:
                 image = GdkPixbuf.Pixbuf.new_from_file(path)
-                window = Pin(image, message['placement'])
+                window = Pin(image, message['placement'], message.get('shadow', 'black'))
                 windows.add(window)
                 window.connect('destroy', close)
             except (GLib.Error, OSError) as error:

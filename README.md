@@ -16,7 +16,7 @@
 git clone https://github.com/wzukhh/screenpin.git
 cd screenpin
 sh build-deb.sh
-sudo apt install ./dist/screenpin_0.10.0_all.deb
+sudo apt install ./dist/screenpin_0.11.0_all.deb
 ```
 
 从应用菜单打开 **ScreenPin**。在“设置 → 键盘 → 自定义快捷键”中，可将 `screenpin --capture` 绑定到 F1，将 `screenpin --paste` 绑定到 F3。如果按键已被占用，可以换成其他可用的键。编辑窗口中的 Ctrl+C、Ctrl+S、Ctrl+T、Ctrl+Z 分别用于复制、保存、贴图和撤销。
@@ -26,6 +26,8 @@ sudo apt install ./dist/screenpin_0.10.0_all.deb
 框选时会显示像素尺寸。松开后，浮动工具栏贴在选区下方，空间不足时移到上方。拖动选区内部可以移动选区，拖动八个控制点可以调整大小。选择标注工具后即可绘制。点击对勾完成并复制。工具栏直接显示标注颜色和像素线宽，支持矩形和椭圆。GNOME 以统一缩放率合成桌面时，ScreenPin 根据显示器的实际输出尺寸校准画面，再按选区像素导出 PNG。选区贴图保留原位及选区在桌面上的大小，以此为 100%；滚轮缩放时显示当前百分比。按 0 或使用右键菜单恢复原始大小。GNOME 在单次取图时可能闪屏。
 
 选区内 Esc 退出，F2 或 Enter 复制，F3 贴图。马赛克可先用滚轮或线宽控件设置笔刷直径，然后按住左键沿目标涂抹。
+
+启动后顶栏图标提供截图、贴图、阴影颜色与退出。颜色设置会应用到已打开和以后的贴图。
 
 ### 标注与保存
 
@@ -38,7 +40,7 @@ sudo apt install ./dist/screenpin_0.10.0_all.deb
 依赖 Python 3、PyGObject、GTK 3、Cairo、Pango、GNOME 截图 Portal 和 XWayland。安装程序会配置软件包依赖。开发时也可运行：
 
 ```sh
-sudo apt install python3-gi python3-cairo python3-gi-cairo gir1.2-gtk-3.0 gir1.2-pango-1.0 xdg-desktop-portal-gnome xwayland wl-clipboard
+sudo apt install python3-gi python3-cairo python3-gi-cairo gir1.2-gtk-3.0 gir1.2-pango-1.0 xdg-desktop-portal-gnome xwayland wl-clipboard gir1.2-ayatanaappindicator3-0.1
 /usr/bin/python3 -m screenpin
 sh build-deb.sh
 ```
@@ -61,7 +63,7 @@ Make sure Git is installed, then run:
 git clone https://github.com/wzukhh/screenpin.git
 cd screenpin
 sh build-deb.sh
-sudo apt install ./dist/screenpin_0.10.0_all.deb
+sudo apt install ./dist/screenpin_0.11.0_all.deb
 ```
 
 Open **ScreenPin** from the application menu. To add shortcuts, use **Settings → Keyboard → Custom Shortcuts** and bind `screenpin --capture` to F1 and `screenpin --paste` to F3, or choose available keys. In the editor, Ctrl+C copies, Ctrl+S saves, Ctrl+T pins, and Ctrl+Z undoes the last annotation.
@@ -72,6 +74,8 @@ The selection shows its size in pixels. Release to reveal the floating toolbar b
 
 After selecting a region, Esc exits, F2 or Enter copies, and F3 pins. Set the mosaic brush diameter with the wheel or width control, then drag to paint.
 
+The tray menu offers capture, clipboard pinning, shadow color, and quit. Shadow color applies to current and future pins.
+
 ### Annotation and saving
 
 - Press and drag to draw an arrow, rectangle or ellipse, then release to finish. Scroll to change the width of the current or most recent stroke. Copying or pinning dismisses the editor. Arrow, rectangle, and freehand tools remember their widths independently.
@@ -81,7 +85,7 @@ After selecting a region, Esc exits, F2 or Enter copies, and F3 pins. Set the mo
 ### Development
 
 ```sh
-sudo apt install python3-gi python3-cairo python3-gi-cairo gir1.2-gtk-3.0 gir1.2-pango-1.0 xdg-desktop-portal-gnome xwayland wl-clipboard
+sudo apt install python3-gi python3-cairo python3-gi-cairo gir1.2-gtk-3.0 gir1.2-pango-1.0 xdg-desktop-portal-gnome xwayland wl-clipboard gir1.2-ayatanaappindicator3-0.1
 /usr/bin/python3 -m screenpin
 sh build-deb.sh
 ```
