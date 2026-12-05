@@ -60,6 +60,15 @@ def paint_mark(cr, picture, mark):
             cr.clip()
             Gdk.cairo_set_source_pixbuf(cr, pixels, left, top)
             cr.paint()
+    elif mark.tool == 'ellipse':
+        rx, ry = abs(end_x-x)/2, abs(end_y-y)/2
+        if rx and ry:
+            cr.save()
+            cr.translate((x+end_x)/2, (y+end_y)/2)
+            cr.scale(rx, ry)
+            cr.arc(0, 0, 1, 0, 2*math.pi)
+            cr.restore()
+            cr.stroke()
     elif mark.tool == 'rect':
         cr.rectangle(x, y, end_x - x, end_y - y)
         cr.stroke()
@@ -83,6 +92,8 @@ def paint_mark(cr, picture, mark):
 
 def flatten(picture, marks):
     width, height = picture.get_width(), picture.get_height()
+    if not marks:
+        return picture.copy()
     image = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
     draw(cairo.Context(image), picture, marks)
     return Gdk.pixbuf_get_from_surface(image, 0, 0, width, height)

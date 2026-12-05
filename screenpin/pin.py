@@ -17,11 +17,14 @@ class Pin(Gtk.Window):
         super().__init__(title='ScreenPin · 贴图')
         self.image = image
         self.menu = Gtk.Menu()
+        original = Gtk.MenuItem(label='原始大小（100%）')
+        original.connect('activate', self.reset_zoom)
+        self.menu.append(original)
         close = Gtk.MenuItem(label='关闭贴图')
         close.connect('activate', lambda *_: self.destroy())
         self.menu.append(close)
         self.menu.show_all()
-        self.scale = min(1, 720 / image.get_width(), 540 / image.get_height())
+        self.scale = 1.0
         screen = self.get_screen()
         visual = screen.get_rgba_visual()
         self.padding = 12 if visual is not None and screen.is_composited() else 0
@@ -102,7 +105,14 @@ class Pin(Gtk.Window):
         self.resize_to_image()
         return True
 
+    def reset_zoom(self, *_):
+        self.scale = 1.0
+        self.resize_to_image()
+
     def key_press(self, window, event):
+        if event.keyval in (Gdk.KEY_0, Gdk.KEY_KP_0):
+            self.reset_zoom()
+            return True
         if event.keyval == Gdk.KEY_Escape:
             self.destroy()
             return True

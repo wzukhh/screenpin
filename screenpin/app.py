@@ -9,7 +9,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
+import time
 
 import gi
 gi.require_version('Gtk', '3.0')
@@ -39,7 +39,7 @@ class Editor(Gtk.ApplicationWindow):
         self.adjusting = None
         self.crop = None
         self.tool = 'arrow'
-        self.sizes = {'arrow': 4, 'rect': 4, 'pen': 4, 'text': 24, 'mosaic': 4}
+        self.sizes = {'arrow': 4, 'rect': 4, 'ellipse': 4, 'pen': 4, 'text': 24, 'mosaic': 4}
         self.text_editor = None
         self.status = Gtk.Label(label='按 Print Screen 或 F1 截图。', xalign=0)
         def icon_button(label, icon, action):
@@ -60,7 +60,7 @@ class Editor(Gtk.ApplicationWindow):
         self.tool_buttons = {}
         first = None
         for tool, label, glyph in [
-                ('move', '移动选区', '✥'), ('rect', '矩形', '□'), ('arrow', '箭头', '↗'),
+                ('move', '移动选区', '✥'), ('rect', '矩形', '□'), ('ellipse', '椭圆', '○'), ('arrow', '箭头', '↗'),
                 ('pen', '画笔', '✎'), ('mosaic', '马赛克', '▦'), ('text', '文字', 'T')]:
             radio = Gtk.RadioButton.new_from_widget(first)
             radio.set_mode(False)
@@ -74,21 +74,23 @@ class Editor(Gtk.ApplicationWindow):
                 first = radio
         self.tool_buttons['arrow'].set_active(True)
         style = Gtk.MenuButton()
-        style.set_image(Gtk.Image.new_from_icon_name('applications-graphics-symbolic', Gtk.IconSize.BUTTON))
-        style.set_tooltip_text('颜色与粗细')
-        style.get_accessible().set_name('颜色与粗细')
+        self.stroke_label = Gtk.Label(label='4 px')
+        style.add(self.stroke_label)
+        style.set_tooltip_text('调整线宽或字号（也可在画布滚动）')
+        style.get_accessible().set_name('线宽与字号')
         popover = Gtk.Popover.new(style)
         settings = Gtk.Box(spacing=6, margin=8)
         popover.add(settings)
         style.set_popover(popover)
-        self.controls.pack_start(style, False, False, 0)
+        self.controls.pack_start(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL), False, False, 2)
         self.color = Gtk.ColorButton()
         red = Gdk.RGBA()
         red.parse('#e5484d')
         self.color.set_rgba(red)
         self.color.set_tooltip_text('标注颜色')
         self.color.connect('color-set', self.refresh_text_style)
-        settings.pack_start(self.color, False, False, 0)
+        self.controls.pack_start(self.color, False, False, 0)
+        self.controls.pack_start(style, False, False, 0)
         self.width_label = Gtk.Label(label='粗细')
         settings.pack_start(self.width_label, False, False, 0)
         self.width = Gtk.SpinButton.new_with_range(1, 48, 1)
@@ -264,6 +266,8 @@ class Editor(Gtk.ApplicationWindow):
         if self.canvas.get_realized():
             name = 'move' if tool == 'move' else 'crosshair'
             self.canvas.get_window().set_cursor(Gdk.Cursor.new_from_name(self.get_display(), name))
+        self.stroke_label.get_parent().set_sensitive(tool != 'move')
+        self.color.set_sensitive(tool not in ('move', 'mosaic'))
         if tool == 'move':
             return
         typography = tool == 'text'
@@ -274,6 +278,7 @@ class Editor(Gtk.ApplicationWindow):
     def change_size(self, spin):
         if self.tool == 'move':
             return
+        self.stroke_label.set_text(f'{spin.get_value_as_int()} px')
         self.sizes[self.tool] = spin.get_value()
         if self.preview is not None and self.preview.tool == self.tool:
             self.preview.width = self.sizes[self.tool]
@@ -512,7 +517,7 @@ class Editor(Gtk.ApplicationWindow):
         if point is None or self.tool == 'move':
             return False
         self.active_mark = None
-        if self.tool in ('arrow', 'rect') and self.preview is not None:
+        if self.tool in ('arrow', 'rect', 'ellipse') and self.preview is not None:
             self.motion(canvas, event)
             self.commit_preview()
         elif self.tool == 'text':
@@ -548,7 +553,7 @@ class Editor(Gtk.ApplicationWindow):
         if event.button == 1 and self.anchor is not None:
             self.select_region(event)
             return True
-        if event.button != 1 or self.preview is None or self.tool in ('arrow', 'rect'):
+        if event.button != 1 or self.preview is None or self.tool in ('arrow', 'rect', 'ellipse'):
             return False
         self.motion(canvas, event)
         self.commit_preview()
@@ -706,8 +711,8 @@ class ScreenPin(Gtk.Application):
 
     def do_command_line(self, command):
         args = command.get_arguments()[1:]
-        if args in (['--capture'], ['--choose-displays']):
-            self.capture(choose=args == ['--choose-displays'])
+        if args == ['--capture']:
+            self.capture()
         elif args == ['--paste']:
             had_window = self.window is not None and self.window.get_visible()
             self.show_editor()
@@ -740,38 +745,57 @@ class ScreenPin(Gtk.Application):
                 callback(picture)
         Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).request_image(received, None)
 
-    def load_image(self, file):
+    def load_image(self, file, selecting=False):
         try:
             stream = file.read(None)
             try:
                 picture = GdkPixbuf.Pixbuf.new_from_stream(stream, None)
             finally:
                 stream.close(None)
-            editor = self.editor()
-            editor.background = editor.crop = None
-            editor.unfullscreen()
-            editor.panel.set_valign(Gtk.Align.END)
-            editor.set_picture(picture)
-            self.show_editor()
+            if selecting:
+                self.select_desktop(picture)
+            else:
+                editor = self.editor()
+                editor.background = editor.crop = None
+                editor.unfullscreen()
+                editor.panel.set_valign(Gtk.Align.END)
+                editor.set_picture(picture)
+                self.show_editor()
             return True
         except (GLib.Error, ValueError) as error:
             self.error(str(error))
             return False
 
-    def select_frames(self, captured):
+    def select_desktop(self, picture):
         display = Gdk.Display.get_default()
-        monitors = {}
-        for index in range(display.get_n_monitors()):
-            geometry = display.get_monitor(index).get_geometry()
-            monitors[(geometry.x, geometry.y)] = index
-        frames = []
-        for position, frame in captured:
-            index = monitors.get(tuple(position)) if position is not None else None
-            if index is None and len(monitors) == len(captured) == 1:
-                index = 0
-            if index is None or any(existing == index for existing, _ in frames):
-                raise ValueError('显示器布局已改变。请运行 screenpin --choose-displays 重新选择。')
-            frames.append((index, frame))
+        geometries = [display.get_monitor(i).get_geometry() for i in range(display.get_n_monitors())]
+        if not geometries:
+            raise ValueError('未检测到显示器。')
+        left = min(g.x for g in geometries)
+        top = min(g.y for g in geometries)
+        width = max(g.x + g.width for g in geometries) - left
+        height = max(g.y + g.height for g in geometries) - top
+        if width <= 0 or height <= 0:
+            raise ValueError('无法读取显示器尺寸。')
+        scale = picture.get_width() / width
+        # GNOME normally returns a uniformly scaled logical desktop. For a
+        # different layout, keep all pixels accessible in a single overview.
+        if abs(height * scale - picture.get_height()) <= 2:
+            frames = []
+            output_sizes = portal.output_pixel_sizes()
+            for i, g in enumerate(geometries):
+                x, y = round((g.x-left)*scale), round((g.y-top)*scale)
+                r = min(picture.get_width(), round((g.x+g.width-left)*scale))
+                b = min(picture.get_height(), round((g.y+g.height-top)*scale))
+                frame = picture.new_subpixbuf(x, y, r-x, b-y)
+                size = output_sizes.get((g.x, g.y))
+                # Mutter can compose all monitors at the largest scale. Remove
+                # that extra scaling on lower-DPI outputs. Never invent detail.
+                if size and (r-x, b-y) != size and size[0] <= r-x+1 and size[1] <= b-y+1:
+                    frame = frame.scale_simple(*size, GdkPixbuf.InterpType.HYPER)
+                frames.append((i, frame))
+        else:
+            frames = [(0, picture)]
         for i, frame in frames:
             selector = Editor(self)
             self.selectors.append(selector)
@@ -799,45 +823,112 @@ class ScreenPin(Gtk.Application):
         editor.connect('destroy', self.window_destroyed)
         editor.present()
 
-    def capture(self, choose=False):
+    def capture(self):
         if self.capturing or self.selectors:
             return
         self.capturing = True
+        requested_at_ns = time.time_ns()
         self.hold()
         visible = self.window is not None and self.window.get_visible()
         if visible:
             self.window.hide()
 
-        def complete(frames, error):
+        def complete(uri, error):
             self.capturing = False
             try:
                 if error:
                     self.error(error)
-                elif frames:
-                    self.select_frames(frames)
+                elif uri:
+                    file = Gio.File.new_for_uri(uri)
+                    identity = portal.capture_file_identity(file, requested_at_ns)
+                    if self.load_image(file, selecting=True):
+                        removed = False
+                        try:
+                            removed = identity is not None and portal.forget_capture(identity)
+                        except FileNotFoundError:
+                            removed = True
+                        except OSError:
+                            pass
+                        if removed:
+                            recent = Gtk.RecentManager.get_default()
+                            if recent is not None and recent.has_item(uri):
+                                try:
+                                    recent.remove_item(uri)
+                                except GLib.Error:
+                                    pass
+
                 elif visible:
                     self.show_editor()
-            except ValueError as exc:
-                self.error(str(exc))
             finally:
                 self.release()
-            return False
 
-        def acquire():
+        try:
+            bus = portal.capture_connection()
+        except GLib.Error as error:
+            complete(None, error.message)
+            return
+
+        def captured(uri, error):
             try:
-                frames = portal.capture(choose)
-            except InterruptedError:
-                GLib.idle_add(complete, None, None)
-            except Exception as exc:
-                GLib.idle_add(complete, None, str(exc))
-            else:
-                GLib.idle_add(complete, frames, None)
+                complete(uri, error)
+            finally:
+                bus.close(None, None, None)
 
         def start():
-            threading.Thread(target=acquire, daemon=True).start()
-            return False
+            try:
+                portal.screenshot(bus, captured)
+            except GLib.Error as error:
+                captured(None, error.message)
+            return GLib.SOURCE_REMOVE
 
-        GLib.timeout_add(180 if visible else 1, start)
+        if portal.has_capture_permission(bus):
+            GLib.timeout_add(180 if visible else 1, start)
+            return
+
+        # GNOME Shell compares the focused desktop ID with the portal caller
+        # before it will display the system permission dialog.
+        prompt = Gtk.MessageDialog(message_type=Gtk.MessageType.INFO,
+                                   text='允许 ScreenPin 获取桌面画面')
+        self.add_window(prompt)
+        prompt.format_secondary_text('点击继续，然后在 GNOME 的截图授权提示中选择允许。')
+        prompt.add_buttons('取消', Gtk.ResponseType.CANCEL, '继续', Gtk.ResponseType.OK)
+        pending = False
+
+        def authorized(uri, error):
+            prompt.destroy()
+            if not uri:
+                captured(None, error)
+                return
+            # The authorization window may be in this first frame. Capture
+            # again after it unmaps, so it cannot appear in the selection.
+            file = Gio.File.new_for_uri(uri)
+            identity = portal.capture_file_identity(file, requested_at_ns)
+            if identity:
+                try:
+                    portal.forget_capture(identity)
+                except OSError:
+                    pass
+            GLib.timeout_add(220, start)
+
+        def respond(dialog, response):
+            nonlocal pending
+            if pending:
+                return
+            if response != Gtk.ResponseType.OK:
+                dialog.destroy()
+                captured(None, None)
+                return
+            pending = True
+            dialog.set_response_sensitive(Gtk.ResponseType.OK, False)
+            dialog.set_response_sensitive(Gtk.ResponseType.CANCEL, False)
+            try:
+                portal.screenshot(bus, authorized)
+            except GLib.Error as error:
+                authorized(None, error.message)
+
+        prompt.connect('response', respond)
+        prompt.show_all()
+        prompt.present()
 
     def pin_current(self):
         if self.window is not None and self.window.picture is not None:
