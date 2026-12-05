@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 
+import cairo
 import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
@@ -34,13 +35,15 @@ class Editor(Gtk.ApplicationWindow):
         self.history = deque(maxlen=100)
         self.preview = None
         self.active_mark = None
+        self.desktop_source = None
+        self.brush_point = None
         self.background = None
         self.anchor = None
         self.selection = None
         self.adjusting = None
         self.crop = None
         self.tool = 'arrow'
-        self.sizes = {'arrow': 4, 'rect': 4, 'ellipse': 4, 'pen': 4, 'text': 24, 'mosaic': 4}
+        self.sizes = {'arrow': 4, 'rect': 4, 'ellipse': 4, 'pen': 4, 'text': 24, 'mosaic': 36}
         self.text_editor = None
         self.text_drag = None
         self.hover_cursor = None
@@ -55,8 +58,8 @@ class Editor(Gtk.ApplicationWindow):
 
         self.output_actions = [
             icon_button('保存 PNG', 'save', self.save),
-            icon_button('贴图', 'pin', app.pin_current),
-            icon_button('完成并复制', 'done', self.copy),
+            icon_button('贴图（F3）', 'pin', app.pin_current),
+            icon_button('完成并复制（F2 / Enter）', 'done', self.copy),
         ]
         self.toolbar = Gtk.Box(spacing=3, margin=4)
         self.controls = Gtk.Box(spacing=2)
@@ -127,6 +130,8 @@ class Editor(Gtk.ApplicationWindow):
         self.canvas.connect('button-press-event', self.press)
         self.canvas.connect('motion-notify-event', self.motion)
         self.canvas.connect('button-release-event', self.release)
+        self.canvas.add_events(Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        self.canvas.connect('leave-notify-event', self.leave_canvas)
         self.canvas.connect('scroll-event', self.scroll)
         self.canvas.connect('size-allocate', lambda *_: self.refresh_text_style())
         self.connect('key-press-event', self.key_press)
@@ -147,7 +152,9 @@ class Editor(Gtk.ApplicationWindow):
         self.add(self.overlay)
         self.update_actions()
 
-    def begin_selection(self, background, monitor):
+    def begin_selection(self, background, monitor, source=None):
+        self.desktop_source = Gdk.cairo_surface_create_from_pixbuf(
+            source if source is not None else background, 1, None)
         self.background = background
         self.panel.set_no_show_all(True)
         self.panel.hide()
@@ -271,6 +278,7 @@ class Editor(Gtk.ApplicationWindow):
         self.active_mark = None
         self.canvas.queue_draw()
         self.tool = tool
+        self.brush_point = None
         if self.canvas.get_realized():
             name = 'move' if tool == 'move' else 'crosshair'
             self.set_canvas_cursor(name)
@@ -279,9 +287,9 @@ class Editor(Gtk.ApplicationWindow):
         if tool == 'move':
             return
         typography = tool == 'text'
-        self.width_label.set_text('字号' if typography else '粗细')
+        self.width_label.set_text('字号' if typography else '笔刷直径' if tool == 'mosaic' else '粗细')
         self.width.get_adjustment().configure(self.sizes[tool], 10 if typography else 1,
-                                              144 if typography else 48, 1, 5, 0)
+                                              144 if typography else 256 if tool == 'mosaic' else 48, 1, 5, 0)
 
     def set_canvas_cursor(self, name):
         if name != self.hover_cursor and self.canvas.get_window() is not None:
@@ -298,6 +306,8 @@ class Editor(Gtk.ApplicationWindow):
             self.canvas.queue_draw()
         elif self.active_mark is not None and self.marks[self.active_mark].tool == self.tool:
             self.marks[self.active_mark] = replace(self.marks[self.active_mark], width=spin.get_value())
+            self.canvas.queue_draw()
+        if self.tool == 'mosaic':
             self.canvas.queue_draw()
         self.refresh_text_style()
 
@@ -330,6 +340,8 @@ class Editor(Gtk.ApplicationWindow):
             self.status.set_no_show_all(False)
             self.status.show()
         self.picture = picture
+        if self.crop is None:
+            self.desktop_source = None
         self.active_mark = None
         self.marks.clear()
         self.history.clear()
@@ -364,17 +376,25 @@ class Editor(Gtk.ApplicationWindow):
             cr.save()
             cr.translate(x, y)
             cr.scale(scale, scale)
-            Gdk.cairo_set_source_pixbuf(cr, self.background, 0, 0)
+            # Use the original portal pixels for the display pass. The native-size
+            # crop remains the coordinate space for marks and exported files.
+            source = self.desktop_source
+            cr.save()
+            cr.scale(self.background.get_width() / source.get_width(),
+                     self.background.get_height() / source.get_height())
+            cr.set_source_surface(source, 0, 0)
+            backing_scale = self.canvas.get_scale_factor() * scale * self.background.get_width() / source.get_width()
+            cr.get_source().set_filter(cairo.FILTER_NEAREST if backing_scale >= 1 else cairo.FILTER_BEST)
             cr.paint()
+            cr.restore()
+            cr.rectangle(0, 0, self.background.get_width(), self.background.get_height())
+            bounds = self.bounds()
+            if bounds is not None:
+                left, top, right, bottom = bounds
+                cr.rectangle(left, top, right-left, bottom-top)
+            cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
             cr.set_source_rgba(0, 0, 0, 0.48)
-            cr.paint()
-            if self.selection is not None:
-                ax, ay = self.anchor
-                bx, by = self.selection
-                cr.rectangle(ax, ay, bx-ax, by-ay)
-                cr.clip()
-                Gdk.cairo_set_source_pixbuf(cr, self.background, 0, 0)
-                cr.paint()
+            cr.fill()
             cr.restore()
         if self.picture is None:
             if self.selection is not None:
@@ -390,7 +410,16 @@ class Editor(Gtk.ApplicationWindow):
             marks[self.text_drag[0]] = self.preview
         elif self.preview is not None:
             marks.append(self.preview)
-        render.draw(cr, self.picture, marks)
+        render.draw(cr, self.picture, marks, paint_background=self.crop is None)
+        if self.tool == 'mosaic' and self.brush_point is not None:
+            cr.new_path()
+            cr.arc(*self.brush_point, self.sizes['mosaic'] / 2, 0, 2 * math.pi)
+            cr.set_source_rgba(0, 0, 0, .75)
+            cr.set_line_width(3 / scale)
+            cr.stroke_preserve()
+            cr.set_source_rgb(1, 1, 1)
+            cr.set_line_width(1 / scale)
+            cr.stroke()
         cr.restore()
         if self.crop is not None:
             self.draw_frame(cr)
@@ -431,7 +460,7 @@ class Editor(Gtk.ApplicationWindow):
             self.color.set_rgba(Gdk.RGBA(*mark.color))
         view = Gtk.TextView(wrap_mode=Gtk.WrapMode.NONE, left_margin=5, right_margin=5,
                             top_margin=4, bottom_margin=4, accepts_tab=False)
-        view.set_tooltip_text('Ctrl+Enter 完成 · Esc 取消')
+        view.set_tooltip_text('Shift+Enter 换行 · Ctrl+Enter 完成文字 · Enter 复制截图')
         view.get_accessible().set_name('截图文字标注')
         css = Gtk.CssProvider()
         view.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
@@ -441,6 +470,7 @@ class Editor(Gtk.ApplicationWindow):
                             'frame': frame, 'css': css}
         view.get_buffer().set_text(mark.text if mark is not None else '')
         view.get_buffer().connect('changed', lambda *_: self.layout_text())
+        view.connect('preedit-changed', self.preedit_changed)
         view.connect('key-press-event', self.text_key)
         view.connect('scroll-event', self.scroll)
         self.overlay.add_overlay(frame)
@@ -454,10 +484,11 @@ class Editor(Gtk.ApplicationWindow):
         buffer = self.text_editor['view'].get_buffer()
         return buffer.get_text(*buffer.get_bounds(), False)
 
+    def preedit_changed(self, view, text):
+        if self.text_editor is not None:
+            self.text_editor['composing'] = bool(text)
+
     def text_key(self, view, event):
-        if event.keyval == Gdk.KEY_Escape:
-            self.finish_text(cancel=True)
-            return True
         if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and event.state & Gdk.ModifierType.CONTROL_MASK:
             self.finish_text()
             return True
@@ -574,7 +605,15 @@ class Editor(Gtk.ApplicationWindow):
         self.preview = replace(self.marks[index], points=[(x, y)], width=self.width.get_value())
         self.canvas.queue_draw()
 
+    def leave_canvas(self, *_):
+        self.brush_point = None
+        self.canvas.queue_draw()
+        return False
+
     def motion(self, canvas, event):
+        if self.tool == 'mosaic' and self.picture is not None:
+            self.brush_point = self.position(event)
+            self.canvas.queue_draw()
         if self.text_drag is not None:
             self.move_text(event)
             return True
@@ -592,8 +631,9 @@ class Editor(Gtk.ApplicationWindow):
                 self.set_canvas_cursor('grab' if over_text else 'text')
             return False
         point = self.position(event, clamp=True)
-        if self.preview.tool == 'pen':
-            self.preview.points.append(point)
+        if self.preview.tool in ('pen', 'mosaic'):
+            if point != self.preview.points[-1]:
+                self.preview.points.append(point)
         else:
             self.preview.points[1:] = [point]
         self.canvas.queue_draw()
@@ -629,9 +669,12 @@ class Editor(Gtk.ApplicationWindow):
     def commit_preview(self):
         if self.preview is None:
             return
-        if self.preview.tool == 'pen' or self.preview.points[0] != self.preview.points[-1]:
+        if self.text_drag is not None:
+            self.record(self.preview, self.text_drag[0])
+            self.text_drag = None
+        elif self.preview.tool in ('pen', 'mosaic') or self.preview.points[0] != self.preview.points[-1]:
             self.record(self.preview)
-            self.active_mark = len(self.marks) - 1
+            self.active_mark = None if self.preview.tool == 'mosaic' else len(self.marks) - 1
         self.preview = None
         self.update_actions()
         self.canvas.queue_draw()
@@ -653,23 +696,26 @@ class Editor(Gtk.ApplicationWindow):
             self.canvas.queue_draw()
 
     def key_press(self, window, event):
+        if event.keyval == Gdk.KEY_Escape:
+            self.close()
+            return True
+        if self.picture is not None:
+            if event.keyval == Gdk.KEY_F3:
+                self.app.pin_current()
+                return True
+            if event.keyval == Gdk.KEY_F2:
+                self.copy()
+                return True
+            if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+                if self.text_editor is not None and self.text_editor.get('composing'):
+                    return False
+                if not event.state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK):
+                    self.copy()
+                    return True
         if self.text_editor is not None and self.text_editor['view'].is_focus():
             return False
-        if event.keyval == Gdk.KEY_Escape:
-            if self.text_editor is not None:
-                self.finish_text(cancel=True)
-            elif self.preview is not None or self.text_drag is not None:
-                self.text_drag = None
-                self.preview = None
-                self.canvas.queue_draw()
-            else:
-                self.close()
-            return True
         if self.background is not None and self.picture is None:
             return False
-        if self.get_focus() in (None, self.canvas) and self.picture is not None and event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
-            self.copy()
-            return True
         if not event.state & Gdk.ModifierType.CONTROL_MASK:
             return False
         action = {
@@ -784,6 +830,11 @@ class ScreenPin(Gtk.Application):
         if args == ['--capture']:
             self.capture()
         elif args == ['--paste']:
+            if self.window is not None and self.window.crop is not None and self.window.get_visible():
+                self.pin_current()
+                return 0
+            if self.selectors or self.capturing:
+                return 0
             had_window = self.window is not None and self.window.get_visible()
             self.show_editor()
             def paste(picture):
@@ -858,19 +909,20 @@ class ScreenPin(Gtk.Application):
                 r = min(picture.get_width(), round((g.x+g.width-left)*scale))
                 b = min(picture.get_height(), round((g.y+g.height-top)*scale))
                 frame = picture.new_subpixbuf(x, y, r-x, b-y)
+                source = frame
                 size = output_sizes.get((g.x, g.y))
                 # Mutter can compose all monitors at the largest scale. Remove
                 # that extra scaling on lower-DPI outputs. Never invent detail.
                 if size and (r-x, b-y) != size and size[0] <= r-x+1 and size[1] <= b-y+1:
                     frame = frame.scale_simple(*size, GdkPixbuf.InterpType.HYPER)
-                frames.append((i, frame))
+                frames.append((i, frame, source))
         else:
-            frames = [(0, picture)]
-        for i, frame in frames:
+            frames = [(0, picture, picture)]
+        for i, frame, source in frames:
             selector = Editor(self)
             self.selectors.append(selector)
             selector.connect('destroy', self.selection_closed)
-            selector.begin_selection(frame, i)
+            selector.begin_selection(frame, i, source)
         self.selectors[0].present()
 
     def selection_closed(self, selector):

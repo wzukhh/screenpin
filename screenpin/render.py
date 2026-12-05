@@ -15,12 +15,13 @@ class Mark:
     text: str = ''
 
 
-def draw(cr, picture, marks):
+def draw(cr, picture, marks, *, paint_background=True):
     cr.save()
     cr.rectangle(0, 0, picture.get_width(), picture.get_height())
     cr.clip()
-    Gdk.cairo_set_source_pixbuf(cr, picture, 0, 0)
-    cr.paint()
+    if paint_background:
+        Gdk.cairo_set_source_pixbuf(cr, picture, 0, 0)
+        cr.paint()
     for mark in marks:
         paint_mark(cr, picture, mark)
     cr.restore()
@@ -37,6 +38,7 @@ def text_layout(layout, mark):
 def paint_mark(cr, picture, mark):
     (x, y), (end_x, end_y) = mark.points[0], mark.points[-1]
     cr.save()
+    cr.new_path()
     cr.set_source_rgba(*mark.color)
     cr.set_line_width(mark.width)
     cr.set_line_join(cairo.LINE_JOIN_ROUND)
@@ -46,20 +48,27 @@ def paint_mark(cr, picture, mark):
         cr.move_to(x, y)
         PangoCairo.show_layout(cr, layout)
     elif mark.tool == 'mosaic':
-        left, top = max(0, int(min(x, end_x))), max(0, int(min(y, end_y)))
-        right = min(picture.get_width(), math.ceil(max(x, end_x)))
-        bottom = min(picture.get_height(), math.ceil(max(y, end_y)))
-        if right > left and bottom > top:
-            width, height = right - left, bottom - top
-            block = max(8, int(mark.width * 4))
-            sample = picture.new_subpixbuf(left, top, width, height)
-            reduced = sample.scale_simple(max(1, width // block), max(1, height // block),
+        # Keep the pixel grid anchored to the image across independent strokes.
+        sample = getattr(picture, '_mosaic_sample', None)
+        if sample is None:
+            sample = picture.scale_simple(max(1, math.ceil(picture.get_width() / 12)),
+                                          max(1, math.ceil(picture.get_height() / 12)),
                                           GdkPixbuf.InterpType.BILINEAR)
-            pixels = reduced.scale_simple(width, height, GdkPixbuf.InterpType.NEAREST)
-            cr.rectangle(left, top, width, height)
-            cr.clip()
-            Gdk.cairo_set_source_pixbuf(cr, pixels, left, top)
-            cr.paint()
+            picture._mosaic_sample = sample
+        Gdk.cairo_set_source_pixbuf(cr, sample, 0, 0)
+        pattern = cr.get_source()
+        pattern.set_filter(cairo.FILTER_NEAREST)
+        pattern.set_extend(cairo.EXTEND_PAD)
+        pattern.set_matrix(cairo.Matrix(xx=sample.get_width() / picture.get_width(),
+                                        yy=sample.get_height() / picture.get_height()))
+        if len(mark.points) == 1:
+            cr.arc(x, y, mark.width / 2, 0, 2 * math.pi)
+            cr.fill()
+        else:
+            cr.move_to(x, y)
+            for point in mark.points[1:]:
+                cr.line_to(*point)
+            cr.stroke()
     elif mark.tool == 'ellipse':
         rx, ry = abs(end_x-x)/2, abs(end_y-y)/2
         if rx and ry:
@@ -87,6 +96,7 @@ def paint_mark(cr, picture, mark):
             cr.line_to(end_x - length * math.cos(angle + 0.5),
                        end_y - length * math.sin(angle + 0.5))
         cr.stroke()
+    cr.new_path()
     cr.restore()
 
 
