@@ -20,6 +20,7 @@ gi.require_foreign('cairo')
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
 
 from screenpin import portal, render
+from screenpin.icons import toolbar_icon
 
 
 class Editor(Gtk.ApplicationWindow):
@@ -41,30 +42,33 @@ class Editor(Gtk.ApplicationWindow):
         self.tool = 'arrow'
         self.sizes = {'arrow': 4, 'rect': 4, 'ellipse': 4, 'pen': 4, 'text': 24, 'mosaic': 4}
         self.text_editor = None
+        self.text_drag = None
+        self.hover_cursor = None
         self.status = Gtk.Label(label='按 Print Screen 或 F1 截图。', xalign=0)
         def icon_button(label, icon, action):
-            button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
+            button = Gtk.Button()
+            button.add(toolbar_icon(icon))
             button.set_tooltip_text(label)
             button.get_accessible().set_name(label)
             button.connect('clicked', lambda *_: action())
             return button
 
         self.output_actions = [
-            icon_button('保存 PNG', 'document-save-symbolic', self.save),
-            icon_button('贴图', 'view-pin-symbolic', app.pin_current),
-            icon_button('完成并复制', 'object-select-symbolic', self.copy),
+            icon_button('保存 PNG', 'save', self.save),
+            icon_button('贴图', 'pin', app.pin_current),
+            icon_button('完成并复制', 'done', self.copy),
         ]
         self.toolbar = Gtk.Box(spacing=3, margin=4)
         self.controls = Gtk.Box(spacing=2)
         self.toolbar.pack_start(self.controls, False, False, 0)
         self.tool_buttons = {}
         first = None
-        for tool, label, glyph in [
-                ('move', '移动选区', '✥'), ('rect', '矩形', '□'), ('ellipse', '椭圆', '○'), ('arrow', '箭头', '↗'),
-                ('pen', '画笔', '✎'), ('mosaic', '马赛克', '▦'), ('text', '文字', 'T')]:
+        for tool, label in [
+                ('move', '移动选区'), ('rect', '矩形'), ('ellipse', '椭圆'), ('arrow', '箭头'),
+                ('pen', '画笔'), ('mosaic', '马赛克'), ('text', '文字（点击编辑，拖动移动）')]:
             radio = Gtk.RadioButton.new_from_widget(first)
             radio.set_mode(False)
-            radio.set_label(glyph)
+            radio.add(toolbar_icon(tool))
             radio.set_tooltip_text(label)
             radio.get_accessible().set_name(label)
             radio.connect('toggled', self.select_tool, tool)
@@ -75,6 +79,9 @@ class Editor(Gtk.ApplicationWindow):
         self.tool_buttons['arrow'].set_active(True)
         style = Gtk.MenuButton()
         self.stroke_label = Gtk.Label(label='4 px')
+        self.stroke_label.set_name('stroke-width')
+        self.stroke_label.set_width_chars(6)
+        self.stroke_label.set_max_width_chars(6)
         style.add(self.stroke_label)
         style.set_tooltip_text('调整线宽或字号（也可在画布滚动）')
         style.get_accessible().set_name('线宽与字号')
@@ -101,11 +108,11 @@ class Editor(Gtk.ApplicationWindow):
         settings.pack_start(self.width, False, False, 0)
         settings.show_all()
         self.toolbar.pack_start(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL), False, False, 2)
-        self.undo_button = icon_button('撤销', 'edit-undo-symbolic', self.undo)
+        self.undo_button = icon_button('撤销', 'undo', self.undo)
         self.toolbar.pack_start(self.undo_button, False, False, 0)
         for button in self.output_actions[:-1]:
             self.toolbar.pack_start(button, False, False, 0)
-        close = icon_button('取消（Esc）', 'window-close-symbolic', self.close)
+        close = icon_button('取消（Esc）', 'cancel', self.close)
         self.toolbar.pack_start(close, False, False, 0)
         self.toolbar.pack_start(self.output_actions[-1], False, False, 0)
         self.output_actions[-1].set_name('finish')
@@ -260,12 +267,13 @@ class Editor(Gtk.ApplicationWindow):
             return
         self.finish_text()
         self.preview = None
+        self.text_drag = None
         self.active_mark = None
         self.canvas.queue_draw()
         self.tool = tool
         if self.canvas.get_realized():
             name = 'move' if tool == 'move' else 'crosshair'
-            self.canvas.get_window().set_cursor(Gdk.Cursor.new_from_name(self.get_display(), name))
+            self.set_canvas_cursor(name)
         self.stroke_label.get_parent().set_sensitive(tool != 'move')
         self.color.set_sensitive(tool not in ('move', 'mosaic'))
         if tool == 'move':
@@ -274,6 +282,11 @@ class Editor(Gtk.ApplicationWindow):
         self.width_label.set_text('字号' if typography else '粗细')
         self.width.get_adjustment().configure(self.sizes[tool], 10 if typography else 1,
                                               144 if typography else 48, 1, 5, 0)
+
+    def set_canvas_cursor(self, name):
+        if name != self.hover_cursor and self.canvas.get_window() is not None:
+            self.canvas.get_window().set_cursor(Gdk.Cursor.new_from_name(self.get_display(), name))
+            self.hover_cursor = name
 
     def change_size(self, spin):
         if self.tool == 'move':
@@ -310,6 +323,7 @@ class Editor(Gtk.ApplicationWindow):
 
     def set_picture(self, picture):
         self.finish_text(cancel=True)
+        self.text_drag = None
         self.tool_buttons['move'].set_sensitive(self.crop is not None)
         if self.crop is None:
             self.tool_buttons['arrow'].set_active(True)
@@ -372,7 +386,9 @@ class Editor(Gtk.ApplicationWindow):
         cr.scale(scale, scale)
         hidden = self.text_editor['index'] if self.text_editor else None
         marks = [mark for index, mark in enumerate(self.marks) if index != hidden]
-        if self.preview is not None:
+        if self.preview is not None and self.text_drag is not None:
+            marks[self.text_drag[0]] = self.preview
+        elif self.preview is not None:
             marks.append(self.preview)
         render.draw(cr, self.picture, marks)
         cr.restore()
@@ -406,8 +422,8 @@ class Editor(Gtk.ApplicationWindow):
                 return index
         return None
 
-    def start_text(self, point):
-        index = self.find_text(point)
+    def start_text(self, point, index=None):
+        self.active_mark = None
         mark = self.marks[index] if index is not None else None
         if mark is not None:
             point = mark.points[0]
@@ -426,6 +442,7 @@ class Editor(Gtk.ApplicationWindow):
         view.get_buffer().set_text(mark.text if mark is not None else '')
         view.get_buffer().connect('changed', lambda *_: self.layout_text())
         view.connect('key-press-event', self.text_key)
+        view.connect('scroll-event', self.scroll)
         self.overlay.add_overlay(frame)
         self.overlay.set_overlay_pass_through(frame, False)
         frame.show_all()
@@ -491,6 +508,9 @@ class Editor(Gtk.ApplicationWindow):
             if index is not None or mark is not None:
                 if index is None or mark != self.marks[index]:
                     self.record(mark, index)
+                if mark is not None:
+                    self.active_mark = index if index is not None else len(self.marks) - 1
+        self.canvas.grab_focus()
         self.canvas.queue_draw()
 
     def press(self, canvas, event):
@@ -502,7 +522,22 @@ class Editor(Gtk.ApplicationWindow):
         self.canvas.grab_focus()
         if self.text_editor is not None:
             self.finish_text()
-            return True
+            point = self.position(event)
+            if point is None or self.find_text(point) is None:
+                return True
+        point = self.position(event)
+        if point is not None and self.tool in ('move', 'text'):
+            index = self.find_text(point)
+            if index is not None:
+                self.tool_buttons['text'].set_active(True)
+                mark = self.marks[index]
+                self.active_mark = None
+                self.width.set_value(mark.width)
+                self.color.set_rgba(Gdk.RGBA(*mark.color))
+                self.active_mark = index
+                self.set_canvas_cursor('grabbing')
+                self.text_drag = (index, point, mark)
+                return True
         if self.crop is not None and self.preview is None:
             pt = self.desktop_point(event)
             scale, _, _ = self.desktop_transform()
@@ -517,17 +552,32 @@ class Editor(Gtk.ApplicationWindow):
         if point is None or self.tool == 'move':
             return False
         self.active_mark = None
-        if self.tool in ('arrow', 'rect', 'ellipse') and self.preview is not None:
-            self.motion(canvas, event)
-            self.commit_preview()
-        elif self.tool == 'text':
+        if self.tool == 'text':
             self.start_text(point)
         else:
             self.preview = render.Mark(self.tool, [point], self.color_tuple(), self.sizes[self.tool])
         self.canvas.queue_draw()
         return True
 
+    def move_text(self, event):
+        index, start, original = self.text_drag
+        point = self.position(event, clamp=True)
+        dx, dy = point[0] - start[0], point[1] - start[1]
+        scale, _, _ = self.transform()
+        if self.preview is None and math.hypot(dx, dy) * scale < 4:
+            return
+        layout = render.text_layout(self.canvas.create_pango_layout(''), original)
+        width, height = layout.get_pixel_size()
+        x, y = original.points[0]
+        x = max(0, min(x + dx, self.picture.get_width() - width))
+        y = max(0, min(y + dy, self.picture.get_height() - height))
+        self.preview = replace(self.marks[index], points=[(x, y)], width=self.width.get_value())
+        self.canvas.queue_draw()
+
     def motion(self, canvas, event):
+        if self.text_drag is not None:
+            self.move_text(event)
+            return True
         if self.adjusting is not None:
             self.adjust_region(event)
             return True
@@ -536,6 +586,10 @@ class Editor(Gtk.ApplicationWindow):
             self.canvas.queue_draw()
             return True
         if self.preview is None:
+            if self.picture is not None and self.tool == 'text':
+                point = self.position(event)
+                over_text = point is not None and self.find_text(point) is not None
+                self.set_canvas_cursor('grab' if over_text else 'text')
             return False
         point = self.position(event, clamp=True)
         if self.preview.tool == 'pen':
@@ -546,6 +600,19 @@ class Editor(Gtk.ApplicationWindow):
         return True
 
     def release(self, canvas, event):
+        if event.button == 1 and self.text_drag is not None:
+            self.move_text(event)
+            index, _, original = self.text_drag
+            self.set_canvas_cursor('grab')
+            self.text_drag = None
+            if self.preview is None:
+                self.start_text(original.points[0], index)
+            else:
+                if self.preview != original:
+                    self.record(self.preview, index)
+                self.preview = None
+                self.canvas.queue_draw()
+            return True
         if event.button == 1 and self.adjusting is not None:
             self.adjust_region(event)
             self.adjusting = None
@@ -553,7 +620,7 @@ class Editor(Gtk.ApplicationWindow):
         if event.button == 1 and self.anchor is not None:
             self.select_region(event)
             return True
-        if event.button != 1 or self.preview is None or self.tool in ('arrow', 'rect', 'ellipse'):
+        if event.button != 1 or self.preview is None:
             return False
         self.motion(canvas, event)
         self.commit_preview()
@@ -571,6 +638,7 @@ class Editor(Gtk.ApplicationWindow):
         return True
 
     def undo(self):
+        self.text_drag = None
         self.active_mark = None
         if self.preview is not None:
             self.preview = None
@@ -590,7 +658,8 @@ class Editor(Gtk.ApplicationWindow):
         if event.keyval == Gdk.KEY_Escape:
             if self.text_editor is not None:
                 self.finish_text(cancel=True)
-            elif self.preview is not None:
+            elif self.preview is not None or self.text_drag is not None:
+                self.text_drag = None
                 self.preview = None
                 self.canvas.queue_draw()
             else:
@@ -683,6 +752,7 @@ class ScreenPin(Gtk.Application):
             #screenpin-tools { background: #242d38; color: #f1f4fa; border-radius: 10px; }
             #screenpin-tools button { background: transparent; border: none; box-shadow: none;
                 color: #f1f4fa; min-width: 26px; min-height: 28px; padding: 2px; }
+            #screenpin-tools #stroke-width { font-family: monospace; }
             #screenpin-tools button:hover { background: #404e60; }
             #screenpin-tools button:checked, #screenpin-tools #finish { background: #305875; }
             #screenpin-tools button:disabled { color: #87909b; }

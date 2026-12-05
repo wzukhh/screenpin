@@ -16,7 +16,7 @@
 git clone https://github.com/wzukhh/screenpin.git
 cd screenpin
 sh build-deb.sh
-sudo apt install ./dist/screenpin_0.7.0_all.deb
+sudo apt install ./dist/screenpin_0.8.0_all.deb
 ```
 
 从应用菜单打开 **ScreenPin**。在“设置 → 键盘 → 自定义快捷键”中，可将 `screenpin --capture` 绑定到 F1，将 `screenpin --paste` 绑定到 F3。如果按键已被占用，可以换成其他可用的键。编辑窗口中的 Ctrl+C、Ctrl+S、Ctrl+T、Ctrl+Z 分别用于复制、保存、贴图和撤销。
@@ -27,8 +27,8 @@ sudo apt install ./dist/screenpin_0.7.0_all.deb
 
 ### 标注与保存
 
-- 箭头和矩形用第一次单击定起点，移动预览，第二次单击定终点。滚轮调整预览或刚完成的标注粗细。复制或贴图成功后收起编辑界面。不同工具分别记住上次使用的数值。
-- 选中文字工具，点击截图即可输入。用 Enter 换行，Ctrl+Enter 完成，Esc 取消。点击已有的文字可继续编辑。
+- 箭头、矩形和椭圆按住左键拖动预览，松手完成。滚轮调整预览或刚完成的标注粗细。复制或贴图成功后收起编辑界面。不同工具分别记住上次使用的数值。
+- 选中文字工具，点击截图即可输入。用 Enter 换行，Ctrl+Enter 完成，Esc 取消。点击已有文字可继续编辑，按住拖动可调整位置，滚轮或工具栏字号可调整大小。
 - GNOME 的截图接口会生成中间 PNG。ScreenPin 读入后会清理本次临时原图，点「保存」才会保留编辑后的 PNG。
 
 ## 开发
@@ -59,7 +59,7 @@ Make sure Git is installed, then run:
 git clone https://github.com/wzukhh/screenpin.git
 cd screenpin
 sh build-deb.sh
-sudo apt install ./dist/screenpin_0.7.0_all.deb
+sudo apt install ./dist/screenpin_0.8.0_all.deb
 ```
 
 Open **ScreenPin** from the application menu. To add shortcuts, use **Settings → Keyboard → Custom Shortcuts** and bind `screenpin --capture` to F1 and `screenpin --paste` to F3, or choose available keys. In the editor, Ctrl+C copies, Ctrl+S saves, Ctrl+T pins, and Ctrl+Z undoes the last annotation.
@@ -70,8 +70,8 @@ The selection shows its size in pixels. Release to reveal the floating toolbar b
 
 ### Annotation and saving
 
-- Click once to start an arrow or rectangle, move to preview, and click again to finish. Scroll to change the width of the current or most recent stroke. Copying or pinning dismisses the editor. Arrow, rectangle, and freehand tools remember their widths independently.
-- Select the text tool and click the image to type in place. Enter adds a line, Ctrl+Enter confirms, and Esc cancels. Click existing text to edit it.
+- Press and drag to draw an arrow, rectangle or ellipse, then release to finish. Scroll to change the width of the current or most recent stroke. Copying or pinning dismisses the editor. Arrow, rectangle, and freehand tools remember their widths independently.
+- Select the text tool and click the image to type in place. Enter adds a line, Ctrl+Enter confirms, and Esc cancels. Click existing text to edit it, drag to move it, or adjust the font size with the wheel or toolbar.
 - GNOME writes an intermediate PNG. After a successful import, ScreenPin removes that capture's original. Choose **Save** to keep the edited PNG.
 
 ### Development
