@@ -30,4 +30,6 @@ cp screenpin/*.py "$stage/usr/share/screenpin/screenpin/"
 cp data/*.desktop "$stage/usr/share/applications/"
 cp data/*.svg "$stage/usr/share/icons/hicolor/scalable/apps/"
 cp LICENSE "$stage/usr/share/doc/screenpin/copyright"
+installed_size=$(du -sk "$stage/usr" | cut -f1)
+printf 'Installed-Size: %s\n' "$installed_size" >> "$stage/DEBIAN/control"
 dpkg-deb --root-owner-group --build "$stage" "$output_dir/screenpin_0.1.0_all.deb"
