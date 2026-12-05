@@ -6,7 +6,7 @@
 
 面向 Ubuntu GNOME Wayland 的截图、标注和自动置顶贴图工具。
 
-打开 **ScreenPin** 后，由 GNOME 提供框选界面。截图进入编辑器，可以添加箭头、矩形、画笔、文字和马赛克，完成后复制、保存 PNG 或贴图。贴图有柔和阴影，支持用左键拖动、滚轮缩放和右键关闭。
+打开 **ScreenPin** 后，GNOME 授权读取桌面画面后，在目标屏幕上拖动框选，松开后直接在选区内编辑，可以添加箭头、矩形、画笔、文字和马赛克，完成后复制、保存 PNG 或贴图。贴图有柔和阴影，支持用左键拖动、滚轮缩放和右键关闭。
 
 ## Ubuntu 26.04 从源码构建并安装
 
@@ -16,14 +16,16 @@
 git clone https://github.com/wzukhh/screenpin.git
 cd screenpin
 sh build-deb.sh
-sudo apt install ./dist/screenpin_0.3.0_all.deb
+sudo apt install ./dist/screenpin_0.4.0_all.deb
 ```
 
 从应用菜单打开 **ScreenPin**。在“设置 → 键盘 → 自定义快捷键”中，可将 `screenpin --capture` 绑定到 F1，将 `screenpin --paste` 绑定到 F3。如果按键已被占用，可以换成其他可用的键。编辑窗口中的 Ctrl+C、Ctrl+S、Ctrl+T、Ctrl+Z 分别用于复制、保存、贴图和撤销。
 
+每次可在一块显示器内框选。若整张桌面截图的比例与 GNOME 报告的布局不符，ScreenPin 会在一块屏幕上显示完整桌面供框选。
+
 ### 标注与保存
 
-- 选中箭头、矩形或画笔，把鼠标放在画布上滚动即可调整粗细。不同工具分别记住上次使用的数值。
+- 箭头和矩形用第一次单击定起点，移动预览，第二次单击定终点。滚轮调整预览或刚完成的标注粗细。复制或贴图成功后收起编辑界面。不同工具分别记住上次使用的数值。
 - 选中文字工具，点击截图即可输入。用 Enter 换行，Ctrl+Enter 完成，Esc 取消。点击已有的文字可继续编辑。
 - GNOME 的截图接口会生成中间 PNG。ScreenPin 读入后会清理本次临时原图，点「保存」才会保留编辑后的 PNG。
 
@@ -32,7 +34,7 @@ sudo apt install ./dist/screenpin_0.3.0_all.deb
 依赖 Python 3、PyGObject、GTK 3、Cairo、Pango、GNOME 截图 Portal 和 XWayland。安装程序会配置软件包依赖。开发时也可运行：
 
 ```sh
-sudo apt install python3-gi python3-cairo python3-gi-cairo gir1.2-gtk-3.0 gir1.2-pango-1.0 xdg-desktop-portal-gnome xwayland
+sudo apt install python3-gi python3-cairo python3-gi-cairo gir1.2-gtk-3.0 gir1.2-pango-1.0 xdg-desktop-portal-gnome xwayland wl-clipboard
 /usr/bin/python3 -m screenpin
 sh build-deb.sh
 ```
@@ -45,7 +47,7 @@ sh build-deb.sh
 
 ScreenPin is a screenshot, annotation, and always-on-top image tool for Ubuntu GNOME on Wayland.
 
-Open **ScreenPin** to select an area with GNOME's screenshot interface. The editor offers arrows, rectangles, freehand drawing, text, and pixelation. Copy the result, save it as a PNG, or pin it above ordinary application windows. Pins have a soft shadow. Drag a pin to move it, scroll to zoom, or right-click to close it.
+Open **ScreenPin** to request a desktop frame. Drag on the target monitor and release to annotate in place. The editor offers arrows, rectangles, freehand drawing, text, and pixelation. Copy the result, save it as a PNG, or pin it above ordinary application windows. Pins have a soft shadow. Drag a pin to move it, scroll to zoom, or right-click to close it.
 
 ### Build and install from source on Ubuntu 26.04
 
@@ -55,21 +57,23 @@ Make sure Git is installed, then run:
 git clone https://github.com/wzukhh/screenpin.git
 cd screenpin
 sh build-deb.sh
-sudo apt install ./dist/screenpin_0.3.0_all.deb
+sudo apt install ./dist/screenpin_0.4.0_all.deb
 ```
 
 Open **ScreenPin** from the application menu. To add shortcuts, use **Settings → Keyboard → Custom Shortcuts** and bind `screenpin --capture` to F1 and `screenpin --paste` to F3, or choose available keys. In the editor, Ctrl+C copies, Ctrl+S saves, Ctrl+T pins, and Ctrl+Z undoes the last annotation.
 
+Select within one monitor per capture. If the desktop frame and monitor layout have different proportions, ScreenPin shows the whole frame on one monitor for selection.
+
 ### Annotation and saving
 
-- Scroll over the canvas to set the stroke width or use the controls below the image. Arrow, rectangle, and freehand tools remember their widths independently.
+- Click once to start an arrow or rectangle, move to preview, and click again to finish. Scroll to change the width of the current or most recent stroke. Copying or pinning dismisses the editor. Arrow, rectangle, and freehand tools remember their widths independently.
 - Select the text tool and click the image to type in place. Enter adds a line, Ctrl+Enter confirms, and Esc cancels. Click existing text to edit it.
 - GNOME writes an intermediate PNG. After a successful import, ScreenPin removes that capture's original. Choose **Save** to keep the edited PNG.
 
 ### Development
 
 ```sh
-sudo apt install python3-gi python3-cairo python3-gi-cairo gir1.2-gtk-3.0 gir1.2-pango-1.0 xdg-desktop-portal-gnome xwayland
+sudo apt install python3-gi python3-cairo python3-gi-cairo gir1.2-gtk-3.0 gir1.2-pango-1.0 xdg-desktop-portal-gnome xwayland wl-clipboard
 /usr/bin/python3 -m screenpin
 sh build-deb.sh
 ```

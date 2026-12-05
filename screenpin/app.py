@@ -1,6 +1,8 @@
 """ScreenPin editor and desktop application."""
 from collections import deque
+from dataclasses import replace
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -30,6 +32,11 @@ class Editor(Gtk.ApplicationWindow):
         self.marks = []
         self.history = deque(maxlen=100)
         self.preview = None
+        self.active_mark = None
+        self.background = None
+        self.anchor = None
+        self.selection = None
+        self.crop = None
         self.tool = 'arrow'
         self.sizes = {'arrow': 4, 'rect': 4, 'pen': 4, 'text': 24, 'mosaic': 4}
         self.text_editor = None
@@ -117,14 +124,54 @@ class Editor(Gtk.ApplicationWindow):
         self.connect('key-press-event', self.key_press)
         self.overlay = Gtk.Overlay()
         self.overlay.add(self.canvas)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        box.pack_start(self.overlay, True, True, 0)
-        box.pack_start(self.toolbar, False, False, 0)
-        self.status.set_margin_start(12)
-        self.status.set_margin_bottom(8)
-        box.pack_start(self.status, False, False, 0)
-        self.add(box)
+        self.panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
+                             valign=Gtk.Align.END, halign=Gtk.Align.CENTER)
+        self.panel.get_style_context().add_class('background')
+        strip = Gtk.ScrolledWindow()
+        strip.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        strip.set_propagate_natural_width(True)
+        strip.add(self.toolbar)
+        self.panel.pack_start(strip, False, False, 0)
+        self.panel.pack_start(self.status, False, False, 0)
+        self.overlay.add_overlay(self.panel)
+        self.add(self.overlay)
         self.update_actions()
+
+    def begin_selection(self, background, monitor):
+        self.background = background
+        self.panel.set_no_show_all(True)
+        self.panel.hide()
+        self.fullscreen_on_monitor(self.get_screen(), monitor)
+        self.show_all()
+        self.canvas.get_window().set_cursor(Gdk.Cursor.new_from_name(self.get_display(), 'crosshair'))
+
+    def desktop_transform(self):
+        area = self.canvas.get_allocation()
+        w, h = self.background.get_width(), self.background.get_height()
+        scale = min(area.width / w, area.height / h)
+        return scale, (area.width - w * scale) / 2, (area.height - h * scale) / 2
+
+    def desktop_point(self, event):
+        scale, x, y = self.desktop_transform()
+        return (max(0, min(self.background.get_width(), (event.x - x) / scale)),
+                max(0, min(self.background.get_height(), (event.y - y) / scale)))
+
+    def select_region(self, event):
+        end = self.desktop_point(event)
+        x, y = map(math.floor, map(min, self.anchor, end))
+        right, bottom = map(math.ceil, map(max, self.anchor, end))
+        self.anchor = self.selection = None
+        if right - x >= 2 and bottom - y >= 2:
+            self.crop = x, y
+            self.set_picture(self.background.new_subpixbuf(x, y, right-x, bottom-y))
+            self.app.region_selected(self)
+            scale, _, top = self.desktop_transform()
+            if top + bottom * scale >= self.canvas.get_allocated_height() - 90:
+                self.panel.set_valign(Gtk.Align.START)
+            self.panel.set_no_show_all(False)
+            self.panel.show_all()
+            self.status.set_text('单击两次画箭头或矩形 · 滚轮调粗细')
+        self.canvas.queue_draw()
 
     @staticmethod
     def button(label, callback):
@@ -142,6 +189,9 @@ class Editor(Gtk.ApplicationWindow):
         if not button.get_active() or not hasattr(self, 'width') or self.tool == tool:
             return
         self.finish_text()
+        self.preview = None
+        self.active_mark = None
+        self.canvas.queue_draw()
         self.tool = tool
         typography = tool == 'text'
         self.width_label.set_text('字号' if typography else '粗细')
@@ -152,6 +202,9 @@ class Editor(Gtk.ApplicationWindow):
         self.sizes[self.tool] = spin.get_value()
         if self.preview is not None and self.preview.tool == self.tool:
             self.preview.width = self.sizes[self.tool]
+            self.canvas.queue_draw()
+        elif self.active_mark is not None and self.marks[self.active_mark].tool == self.tool:
+            self.marks[self.active_mark] = replace(self.marks[self.active_mark], width=spin.get_value())
             self.canvas.queue_draw()
         self.refresh_text_style()
 
@@ -178,6 +231,7 @@ class Editor(Gtk.ApplicationWindow):
     def set_picture(self, picture):
         self.finish_text(cancel=True)
         self.picture = picture
+        self.active_mark = None
         self.marks.clear()
         self.history.clear()
         self.preview = None
@@ -186,8 +240,12 @@ class Editor(Gtk.ApplicationWindow):
         self.canvas.queue_draw()
 
     def transform(self):
+        if self.crop is not None:
+            scale, x, y = self.desktop_transform()
+            return scale, x + self.crop[0] * scale, y + self.crop[1] * scale
         width, height = self.picture.get_width(), self.picture.get_height()
         area = self.canvas.get_allocation()
+        area.height = max(1, area.height - self.panel.get_allocated_height())
         scale = min(max(1, area.width - 24) / width, max(1, area.height - 24) / height, 1)
         return scale, (area.width - width * scale) / 2, (area.height - height * scale) / 2
 
@@ -202,6 +260,23 @@ class Editor(Gtk.ApplicationWindow):
     def draw_canvas(self, canvas, cr):
         cr.set_source_rgb(0.14, 0.15, 0.17)
         cr.paint()
+        if self.background is not None:
+            scale, x, y = self.desktop_transform()
+            cr.save()
+            cr.translate(x, y)
+            cr.scale(scale, scale)
+            Gdk.cairo_set_source_pixbuf(cr, self.background, 0, 0)
+            cr.paint()
+            cr.set_source_rgba(0, 0, 0, 0.48)
+            cr.paint()
+            if self.selection is not None:
+                ax, ay = self.anchor
+                bx, by = self.selection
+                cr.rectangle(ax, ay, bx-ax, by-ay)
+                cr.clip()
+                Gdk.cairo_set_source_pixbuf(cr, self.background, 0, 0)
+                cr.paint()
+            cr.restore()
         if self.picture is None:
             return
         scale, left, top = self.transform()
@@ -328,6 +403,9 @@ class Editor(Gtk.ApplicationWindow):
         self.canvas.queue_draw()
 
     def press(self, canvas, event):
+        if event.button == 1 and self.background is not None and self.picture is None:
+            self.anchor = self.selection = self.desktop_point(event)
+            return True
         if event.button != 1 or self.picture is None:
             return False
         if self.text_editor is not None:
@@ -336,7 +414,11 @@ class Editor(Gtk.ApplicationWindow):
         point = self.position(event)
         if point is None:
             return False
-        if self.tool == 'text':
+        self.active_mark = None
+        if self.tool in ('arrow', 'rect') and self.preview is not None:
+            self.motion(canvas, event)
+            self.commit_preview()
+        elif self.tool == 'text':
             self.start_text(point)
         else:
             self.preview = render.Mark(self.tool, [point], self.color_tuple(), self.sizes[self.tool])
@@ -344,6 +426,10 @@ class Editor(Gtk.ApplicationWindow):
         return True
 
     def motion(self, canvas, event):
+        if self.anchor is not None:
+            self.selection = self.desktop_point(event)
+            self.canvas.queue_draw()
+            return True
         if self.preview is None:
             return False
         point = self.position(event, clamp=True)
@@ -355,17 +441,32 @@ class Editor(Gtk.ApplicationWindow):
         return True
 
     def release(self, canvas, event):
-        if event.button != 1 or self.preview is None:
+        if event.button == 1 and self.anchor is not None:
+            self.select_region(event)
+            return True
+        if event.button != 1 or self.preview is None or self.tool in ('arrow', 'rect'):
             return False
         self.motion(canvas, event)
+        self.commit_preview()
+        return True
+
+    def commit_preview(self):
+        if self.preview is None:
+            return
         if self.preview.tool == 'pen' or self.preview.points[0] != self.preview.points[-1]:
             self.record(self.preview)
+            self.active_mark = len(self.marks) - 1
         self.preview = None
         self.update_actions()
         self.canvas.queue_draw()
         return True
 
     def undo(self):
+        self.active_mark = None
+        if self.preview is not None:
+            self.preview = None
+            self.canvas.queue_draw()
+            return
         if self.text_editor is not None:
             self.finish_text(cancel=True)
             return
@@ -386,6 +487,8 @@ class Editor(Gtk.ApplicationWindow):
             else:
                 self.close()
             return True
+        if self.background is not None and self.picture is None:
+            return False
         if not event.state & Gdk.ModifierType.CONTROL_MASK:
             return False
         action = {
@@ -404,15 +507,26 @@ class Editor(Gtk.ApplicationWindow):
     def copy(self):
         if self.picture:
             self.finish_text()
-            clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
-            clipboard.set_image(render.flatten(self.picture, self.marks))
-            clipboard.store()
-            self.status.set_text('已复制到剪贴板')
+            self.commit_preview()
+            picture = render.flatten(self.picture, self.marks)
+            if os.environ.get('WAYLAND_DISPLAY'):
+                try:
+                    _, data = picture.save_to_bufferv('png', [], [])
+                    subprocess.run(['wl-copy', '--type', 'image/png'], input=data, check=True)
+                except (OSError, GLib.Error, subprocess.CalledProcessError) as error:
+                    self.app.error(f'复制失败：{error}')
+                    return
+            else:
+                clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+                clipboard.set_image(picture)
+                clipboard.store()
+            self.close()
 
     def save(self):
         if self.picture is None:
             return
         self.finish_text()
+        self.commit_preview()
         dialog = Gtk.FileChooserDialog(title='保存 PNG', transient_for=self,
                                        action=Gtk.FileChooserAction.SAVE)
         dialog.add_buttons('取消', Gtk.ResponseType.CANCEL, '保存', Gtk.ResponseType.ACCEPT)
@@ -432,7 +546,12 @@ class Editor(Gtk.ApplicationWindow):
 
     def paste_into_editor(self):
         self.finish_text()
-        self.app.clipboard_image(self.set_picture)
+        def replace_picture(picture):
+            self.background = self.crop = None
+            self.unfullscreen()
+            self.panel.set_valign(Gtk.Align.END)
+            self.set_picture(picture)
+        self.app.clipboard_image(replace_picture)
 
 
 class ScreenPin(Gtk.Application):
@@ -441,6 +560,7 @@ class ScreenPin(Gtk.Application):
                          flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.window = None
         self.capturing = False
+        self.selectors = []
         self.pin_process = None
         self.pin_files = None
 
@@ -498,22 +618,79 @@ class ScreenPin(Gtk.Application):
                 callback(picture)
         Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).request_image(received, None)
 
-    def load_image(self, file):
+    def load_image(self, file, selecting=False):
         try:
             stream = file.read(None)
             try:
                 picture = GdkPixbuf.Pixbuf.new_from_stream(stream, None)
             finally:
                 stream.close(None)
-            self.editor().set_picture(picture)
-            self.show_editor()
+            if selecting:
+                self.select_desktop(picture)
+            else:
+                editor = self.editor()
+                editor.background = editor.crop = None
+                editor.unfullscreen()
+                editor.panel.set_valign(Gtk.Align.END)
+                editor.set_picture(picture)
+                self.show_editor()
             return True
-        except GLib.Error as error:
-            self.error(error.message)
+        except (GLib.Error, ValueError) as error:
+            self.error(str(error))
             return False
 
+    def select_desktop(self, picture):
+        display = Gdk.Display.get_default()
+        geometries = [display.get_monitor(i).get_geometry() for i in range(display.get_n_monitors())]
+        if not geometries:
+            raise ValueError('未检测到显示器。')
+        left = min(g.x for g in geometries)
+        top = min(g.y for g in geometries)
+        width = max(g.x + g.width for g in geometries) - left
+        height = max(g.y + g.height for g in geometries) - top
+        if width <= 0 or height <= 0:
+            raise ValueError('无法读取显示器尺寸。')
+        scale = picture.get_width() / width
+        # GNOME normally returns a uniformly scaled logical desktop. For a
+        # different layout, keep all pixels accessible in a single overview.
+        if abs(height * scale - picture.get_height()) <= 2:
+            frames = []
+            for i, g in enumerate(geometries):
+                x, y = round((g.x-left)*scale), round((g.y-top)*scale)
+                r = min(picture.get_width(), round((g.x+g.width-left)*scale))
+                b = min(picture.get_height(), round((g.y+g.height-top)*scale))
+                frames.append((i, picture.new_subpixbuf(x, y, r-x, b-y)))
+        else:
+            frames = [(0, picture)]
+        for i, frame in frames:
+            selector = Editor(self)
+            self.selectors.append(selector)
+            selector.connect('destroy', self.selection_closed)
+            selector.begin_selection(frame, i)
+        self.selectors[0].present()
+
+    def selection_closed(self, selector):
+        if selector in self.selectors:
+            others, self.selectors = self.selectors, []
+            for other in others:
+                if other != selector:
+                    other.destroy()
+            if self.window is not None:
+                self.show_editor()
+
+    def region_selected(self, editor):
+        others, self.selectors = self.selectors, []
+        for other in others:
+            if other != editor:
+                other.destroy()
+        if self.window is not None:
+            self.window.destroy()
+        self.window = editor
+        editor.connect('destroy', self.window_destroyed)
+        editor.present()
+
     def capture(self):
-        if self.capturing:
+        if self.capturing or self.selectors:
             return
         self.capturing = True
         requested_at_ns = time.time_ns()
@@ -530,7 +707,7 @@ class ScreenPin(Gtk.Application):
                 elif uri:
                     file = Gio.File.new_for_uri(uri)
                     identity = portal.capture_file_identity(file, requested_at_ns)
-                    if self.load_image(file):
+                    if self.load_image(file, selecting=True):
                         removed = False
                         try:
                             removed = identity is not None and portal.forget_capture(identity)
@@ -545,9 +722,7 @@ class ScreenPin(Gtk.Application):
                                     recent.remove_item(uri)
                                 except GLib.Error:
                                     pass
-                            self.editor().status.set_text('截图已就绪 · 贴图、复制或保存')
-                        else:
-                            self.editor().status.set_text('截图已载入。GNOME 原图仍保留。')
+
                 elif visible:
                     self.show_editor()
             finally:
@@ -564,7 +739,9 @@ class ScreenPin(Gtk.Application):
     def pin_current(self):
         if self.window is not None and self.window.picture is not None:
             self.window.finish_text()
-            self.pin(render.flatten(self.window.picture, self.window.marks))
+            self.window.commit_preview()
+            if self.pin(render.flatten(self.window.picture, self.window.marks)):
+                self.window.close()
 
     def pin(self, picture):
         if not os.environ.get('DISPLAY'):

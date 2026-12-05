@@ -67,10 +67,10 @@ def screenshot(callback):
         status, results = parameters.unpack()
         if status == 0 and results.get('uri'):
             finish(results['uri'])
-        elif status in (1, 2):
+        elif status == 1:
             finish()
         else:
-            finish(error='GNOME 未返回截图。')
+            finish(error='无法获取桌面画面，请检查 GNOME 的截图权限。')
 
     def requested(connection, result, *unused):
         try:
@@ -85,7 +85,7 @@ def screenshot(callback):
         Gio.DBusSignalFlags.NONE, response,
     )
     options = {'handle_token': GLib.Variant('s', token),
-               'interactive': GLib.Variant('b', True)}
+               'interactive': GLib.Variant('b', False)}
     bus.call(PORTAL, PATH, 'org.freedesktop.portal.Screenshot', 'Screenshot',
              GLib.Variant('(sa{sv})', ('', options)), GLib.VariantType.new('(o)'),
              Gio.DBusCallFlags.NONE, -1, None, requested)
