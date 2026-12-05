@@ -1,10 +1,48 @@
 """Capture through the public XDG Desktop Portal."""
+import os
+from pathlib import Path
+import re
+import stat
 import uuid
 
 from gi.repository import Gio, GLib
 
 PORTAL = 'org.freedesktop.portal.Desktop'
 PATH = '/org/freedesktop/portal/desktop'
+
+
+def capture_file_identity(file, requested_at_ns):
+    """Recognize a fresh GNOME screenshot returned by our portal request."""
+    path = file.get_path()
+    pictures = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES)
+    if not path:
+        return None
+    path = Path(path)
+    pictures = Path(pictures or GLib.get_home_dir())
+    if (path.suffix.lower() != '.png'
+            or not re.search(r'\d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}', path.name)
+            or path.parent.is_symlink()
+            or path.parent.parent.resolve() != pictures.resolve()):
+        return None
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+            and info.st_nlink == 1 and info.st_ctime_ns >= requested_at_ns):
+        return path, info
+    return None
+
+
+def forget_capture(identity):
+    """Remove only the portal output that was decoded by the editor."""
+    path, expected = identity
+    current = path.lstat()
+    fields = ('st_dev', 'st_ino', 'st_ctime_ns', 'st_mtime_ns', 'st_size')
+    if any(getattr(current, field) != getattr(expected, field) for field in fields):
+        return False
+    path.unlink()
+    return True
 
 
 def screenshot(callback):
@@ -29,7 +67,7 @@ def screenshot(callback):
         status, results = parameters.unpack()
         if status == 0 and results.get('uri'):
             finish(results['uri'])
-        elif status == 1:
+        elif status in (1, 2):
             finish()
         else:
             finish(error='GNOME 未返回截图。')

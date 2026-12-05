@@ -1,8 +1,10 @@
 """XWayland process used only to display the application's pinned images."""
 import json
+import math
 import os
 import sys
 
+import cairo
 import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
@@ -20,6 +22,12 @@ class Pin(Gtk.Window):
         self.menu.append(close)
         self.menu.show_all()
         self.scale = min(1, 720 / image.get_width(), 540 / image.get_height())
+        screen = self.get_screen()
+        visual = screen.get_rgba_visual()
+        self.padding = 12 if visual is not None and screen.is_composited() else 1
+        if self.padding > 1:
+            self.set_visual(visual)
+            self.set_app_paintable(True)
         self.set_decorated(False)
         self.set_keep_above(True)
         self.set_skip_taskbar_hint(True)
@@ -38,14 +46,46 @@ class Pin(Gtk.Window):
         self.show_all()
 
     def resize_to_image(self):
-        self.resize(max(1, round(self.image.get_width() * self.scale)),
-                    max(1, round(self.image.get_height() * self.scale)))
+        self.resize(max(1, round(self.image.get_width() * self.scale)) + self.padding * 2,
+                    max(1, round(self.image.get_height() * self.scale)) + self.padding * 2)
         self.canvas.queue_draw()
 
     def draw_pin(self, canvas, cr):
+        width = self.image.get_width() * self.scale
+        height = self.image.get_height() * self.scale
+        padding = self.padding
+        cr.save()
+        if padding > 1:
+            cr.set_operator(cairo.OPERATOR_SOURCE)
+            cr.set_source_rgba(0, 0, 0, 0)
+            cr.paint()
+            cr.set_operator(cairo.OPERATOR_OVER)
+            for spread in range(9, 0, -1):
+                self.rounded_box(cr, padding - spread, padding - spread + 2,
+                                 width + 2 * spread, height + 2 * spread, spread + 1)
+                cr.set_source_rgba(0, 0, 0, 0.018 + (9 - spread) * 0.003)
+                cr.fill()
+
+        cr.rectangle(padding - 1, padding - 1, width + 2, height + 2)
+        cr.set_source_rgba(0.06, 0.07, 0.09, 0.88)
+        cr.fill()
+        cr.translate(padding, padding)
+        cr.rectangle(0, 0, width, height)
+        cr.clip()
         cr.scale(self.scale, self.scale)
         Gdk.cairo_set_source_pixbuf(cr, self.image, 0, 0)
         cr.paint()
+        cr.restore()
+
+    @staticmethod
+    def rounded_box(cr, x, y, width, height, radius):
+        radius = min(radius, width / 2, height / 2)
+        cr.new_sub_path()
+        cr.arc(x + width - radius, y + radius, radius, -math.pi / 2, 0)
+        cr.arc(x + width - radius, y + height - radius, radius, 0, math.pi / 2)
+        cr.arc(x + radius, y + height - radius, radius, math.pi / 2, math.pi)
+        cr.arc(x + radius, y + radius, radius, math.pi, 3 * math.pi / 2)
+        cr.close_path()
 
     def press(self, canvas, event):
         if event.button == 1:

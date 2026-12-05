@@ -1,4 +1,5 @@
 """ScreenPin editor and desktop application."""
+from collections import deque
 import json
 import os
 from pathlib import Path
@@ -6,6 +7,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 import gi
 gi.require_version('Gtk', '3.0')
@@ -25,8 +27,11 @@ class Editor(Gtk.ApplicationWindow):
         self.app = app
         self.picture = None
         self.marks = []
+        self.history = deque(maxlen=100)
         self.preview = None
         self.tool = 'arrow'
+        self.sizes = {'arrow': 4, 'rect': 4, 'pen': 4, 'text': 24, 'mosaic': 4}
+        self.text_editor = None
         self.status = Gtk.Label(label='选择截图，或从剪贴板打开一张图片。', xalign=0)
 
         header = Gtk.HeaderBar(title='ScreenPin', show_close_button=True)
@@ -38,46 +43,74 @@ class Editor(Gtk.ApplicationWindow):
             self.button('保存 PNG', self.save),
             self.button('贴图', app.pin_current),
         ]
-        for button in reversed(self.output_actions):
-            header.pack_end(button)
-
-        toolbar = Gtk.Box(spacing=7, margin_start=12, margin_end=12,
-                          margin_top=8, margin_bottom=8)
+        self.toolbar = Gtk.Box(spacing=6, margin_start=12, margin_end=12,
+                               margin_top=7, margin_bottom=7)
+        tools = Gtk.Box()
+        tools.get_style_context().add_class('linked')
         first = None
-        for tool, label in [('arrow', '箭头'), ('rect', '矩形'), ('pen', '画笔'),
-                            ('text', '文字'), ('mosaic', '马赛克')]:
-            radio = Gtk.RadioButton.new_with_label_from_widget(first, label)
+        definitions = [
+            ('arrow', '箭头', 'go-next-symbolic'),
+            ('rect', '矩形', 'view-fullscreen-symbolic'),
+            ('pen', '画笔', 'document-edit-symbolic'),
+            ('text', '文字', 'insert-text-symbolic'),
+            ('mosaic', '马赛克', 'view-grid-symbolic'),
+        ]
+        for tool, label, icon in definitions:
+            radio = Gtk.RadioButton.new_from_widget(first)
             radio.set_mode(False)
+            radio.set_image(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON))
+            radio.set_always_show_image(True)
+            radio.set_tooltip_text(label)
+            radio.get_accessible().set_name(label)
             radio.connect('toggled', self.select_tool, tool)
-            toolbar.pack_start(radio, False, False, 0)
+            tools.pack_start(radio, False, False, 0)
             if first is None:
                 first = radio
+        self.toolbar.pack_start(tools, False, False, 0)
         self.color = Gtk.ColorButton()
         red = Gdk.RGBA()
         red.parse('#e5484d')
         self.color.set_rgba(red)
         self.color.set_tooltip_text('标注颜色')
-        toolbar.pack_start(self.color, False, False, 0)
-        self.width = Gtk.SpinButton.new_with_range(1, 32, 1)
+        self.color.connect('color-set', self.refresh_text_style)
+        self.toolbar.pack_start(self.color, False, False, 0)
+        self.width_label = Gtk.Label(label='粗细')
+        self.toolbar.pack_start(self.width_label, False, False, 0)
+        self.width = Gtk.SpinButton.new_with_range(1, 48, 1)
         self.width.set_value(4)
-        self.width.set_tooltip_text('线宽（原图像素）')
-        toolbar.pack_start(self.width, False, False, 0)
+        self.width.set_width_chars(3)
+        self.width.set_tooltip_text('原图像素。也可在画布上按住 Ctrl 滚动。')
+        self.width.connect('value-changed', self.change_size)
+        self.toolbar.pack_start(self.width, False, False, 0)
+        for title, thin, font_size in [('小', 2, 16), ('中', 5, 24), ('大', 10, 36)]:
+            self.toolbar.pack_start(self.button(
+                title, lambda line=thin, text=font_size:
+                self.width.set_value(text if self.tool == 'text' else line)
+            ), False, False, 0)
         self.undo_button = self.button('撤销', self.undo)
-        toolbar.pack_end(self.undo_button, False, False, 0)
-        toolbar.pack_end(self.button('从剪贴板打开', self.paste_into_editor), False, False, 0)
+        self.toolbar.pack_start(self.undo_button, False, False, 0)
+        for button in reversed(self.output_actions):
+            self.toolbar.pack_end(button, False, False, 0)
+        self.output_actions[-1].get_style_context().add_class('suggested-action')
+        header.pack_end(self.button('粘贴图片', self.paste_into_editor))
 
         self.canvas = Gtk.DrawingArea()
         self.canvas.add_events(Gdk.EventMask.BUTTON_PRESS_MASK |
                                Gdk.EventMask.BUTTON_RELEASE_MASK |
-                               Gdk.EventMask.POINTER_MOTION_MASK)
+                               Gdk.EventMask.POINTER_MOTION_MASK |
+                               Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.SMOOTH_SCROLL_MASK)
         self.canvas.connect('draw', self.draw_canvas)
         self.canvas.connect('button-press-event', self.press)
         self.canvas.connect('motion-notify-event', self.motion)
         self.canvas.connect('button-release-event', self.release)
+        self.canvas.connect('scroll-event', self.scroll)
+        self.canvas.connect('size-allocate', lambda *_: self.refresh_text_style())
         self.connect('key-press-event', self.key_press)
+        self.overlay = Gtk.Overlay()
+        self.overlay.add(self.canvas)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        box.pack_start(toolbar, False, False, 0)
-        box.pack_start(self.canvas, True, True, 0)
+        box.pack_start(self.overlay, True, True, 0)
+        box.pack_start(self.toolbar, False, False, 0)
         self.status.set_margin_start(12)
         self.status.set_margin_bottom(8)
         box.pack_start(self.status, False, False, 0)
@@ -91,17 +124,44 @@ class Editor(Gtk.ApplicationWindow):
         return button
 
     def select_tool(self, button, tool):
-        if button.get_active():
-            self.tool = tool
+        if not button.get_active() or not hasattr(self, 'width') or self.tool == tool:
+            return
+        self.finish_text()
+        self.tool = tool
+        typography = tool == 'text'
+        self.width_label.set_text('字号' if typography else '粗细')
+        self.width.get_adjustment().configure(self.sizes[tool], 10 if typography else 1,
+                                              144 if typography else 48, 1, 5, 0)
+
+    def change_size(self, spin):
+        self.sizes[self.tool] = spin.get_value()
+        self.refresh_text_style()
+
+    def scroll(self, canvas, event):
+        if not event.state & Gdk.ModifierType.CONTROL_MASK:
+            return False
+        if event.direction == Gdk.ScrollDirection.SMOOTH:
+            _, _, delta = event.get_scroll_deltas()
+        elif event.direction in (Gdk.ScrollDirection.UP, Gdk.ScrollDirection.DOWN):
+            delta = -1 if event.direction == Gdk.ScrollDirection.UP else 1
+        else:
+            return False
+        if delta:
+            step = 2 if self.tool == 'text' else 1
+            self.width.set_value(self.width.get_value() + (step if delta < 0 else -step))
+        return True
 
     def update_actions(self):
         for button in self.output_actions:
             button.set_sensitive(self.picture is not None)
-        self.undo_button.set_sensitive(bool(self.marks))
+        self.toolbar.set_sensitive(self.picture is not None)
+        self.undo_button.set_sensitive(bool(self.history))
 
     def set_picture(self, picture):
+        self.finish_text(cancel=True)
         self.picture = picture
         self.marks.clear()
+        self.history.clear()
         self.preview = None
         self.status.set_text(f'{picture.get_width()} × {picture.get_height()} 像素')
         self.update_actions()
@@ -129,33 +189,140 @@ class Editor(Gtk.ApplicationWindow):
         scale, left, top = self.transform()
         cr.translate(left, top)
         cr.scale(scale, scale)
-        marks = [*self.marks, self.preview] if self.preview else self.marks
+        hidden = self.text_editor['index'] if self.text_editor else None
+        marks = [mark for index, mark in enumerate(self.marks) if index != hidden]
+        if self.preview is not None:
+            marks.append(self.preview)
         render.draw(cr, self.picture, marks)
+
+    def record(self, mark, index=None):
+        self.history.append(self.marks.copy())
+        if index is None:
+            self.marks.append(mark)
+        elif mark is None:
+            self.marks.pop(index)
+        else:
+            self.marks[index] = mark
+        self.update_actions()
+
+    def color_tuple(self):
+        color = self.color.get_rgba()
+        return color.red, color.green, color.blue, color.alpha
+
+    def find_text(self, point):
+        x, y = point
+        for index in range(len(self.marks) - 1, -1, -1):
+            mark = self.marks[index]
+            if mark.tool != 'text':
+                continue
+            left, top = mark.points[0]
+            layout = render.text_layout(self.canvas.create_pango_layout(''), mark)
+            width, height = layout.get_pixel_size()
+            if left - 3 <= x <= left + width + 3 and top - 3 <= y <= top + height + 3:
+                return index
+        return None
+
+    def start_text(self, point):
+        index = self.find_text(point)
+        mark = self.marks[index] if index is not None else None
+        if mark is not None:
+            point = mark.points[0]
+            self.width.set_value(mark.width)
+            self.color.set_rgba(Gdk.RGBA(*mark.color))
+        view = Gtk.TextView(wrap_mode=Gtk.WrapMode.NONE, left_margin=5, right_margin=5,
+                            top_margin=4, bottom_margin=4, accepts_tab=False)
+        view.set_tooltip_text('Ctrl+Enter 完成 · Esc 取消')
+        view.get_accessible().set_name('截图文字标注')
+        css = Gtk.CssProvider()
+        view.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        frame = Gtk.ScrolledWindow(halign=Gtk.Align.START, valign=Gtk.Align.START)
+        frame.set_shadow_type(Gtk.ShadowType.IN)
+        frame.add(view)
+        self.text_editor = {'index': index, 'point': point, 'view': view,
+                            'frame': frame, 'css': css}
+        view.get_buffer().set_text(mark.text if mark is not None else '')
+        view.get_buffer().connect('changed', lambda *_: self.layout_text())
+        view.connect('key-press-event', self.text_key)
+        self.overlay.add_overlay(frame)
+        self.overlay.set_overlay_pass_through(frame, False)
+        frame.show_all()
+        self.refresh_text_style()
+        view.grab_focus()
+        self.canvas.queue_draw()
+
+    def text_value(self):
+        buffer = self.text_editor['view'].get_buffer()
+        return buffer.get_text(*buffer.get_bounds(), False)
+
+    def text_key(self, view, event):
+        if event.keyval == Gdk.KEY_Escape:
+            self.finish_text(cancel=True)
+            return True
+        if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and event.state & Gdk.ModifierType.CONTROL_MASK:
+            self.finish_text()
+            return True
+        return False
+
+    def refresh_text_style(self, *unused):
+        if self.text_editor is None:
+            return
+        scale, _, _ = self.transform()
+        red, green, blue, alpha = self.color_tuple()
+        size = max(8, round(self.sizes['text'] * scale))
+        self.text_editor['css'].load_from_data(
+            (f'textview, textview text {{font-family: Sans; font-weight: bold; font-size: {size}px; '
+             f'color: rgba({round(red*255)}, {round(green*255)}, {round(blue*255)}, {alpha}); '
+             'background-color: #262a32;}').encode()
+        )
+        self.layout_text()
+
+    def layout_text(self):
+        if self.text_editor is None:
+            return
+        scale, left, top = self.transform()
+        x, y = self.text_editor['point']
+        frame = self.text_editor['frame']
+        area = self.canvas.get_allocation()
+        offset_x = max(0, min(round(left + x * scale) - 6, area.width - 90))
+        offset_y = max(0, min(round(top + y * scale) - 5, area.height - 40))
+        mark = render.Mark('text', [(x, y)], self.color_tuple(), self.sizes['text'],
+                           self.text_value() or '               ')
+        layout = render.text_layout(self.canvas.create_pango_layout(''), mark)
+        width, height = layout.get_pixel_size()
+        frame.set_margin_start(offset_x)
+        frame.set_margin_top(offset_y)
+        frame.set_size_request(min(max(100, round(width * scale) + 23), max(90, area.width - offset_x)),
+                               min(max(32, round(height * scale) + 12), max(36, area.height - offset_y)))
+
+    def finish_text(self, cancel=False):
+        if self.text_editor is None:
+            return
+        editor = self.text_editor
+        text = self.text_value()
+        index = editor['index']
+        self.text_editor = None
+        editor['frame'].destroy()
+        if not cancel:
+            mark = render.Mark('text', [editor['point']], self.color_tuple(),
+                               self.sizes['text'], text) if text.strip() else None
+            if index is not None or mark is not None:
+                if index is None or mark != self.marks[index]:
+                    self.record(mark, index)
+        self.canvas.queue_draw()
 
     def press(self, canvas, event):
         if event.button != 1 or self.picture is None:
             return False
+        if self.text_editor is not None:
+            self.finish_text()
+            return True
         point = self.position(event)
         if point is None:
             return False
-        color = self.color.get_rgba()
-        mark = render.Mark(self.tool, [point], (color.red, color.green, color.blue, color.alpha),
-                           self.width.get_value())
         if self.tool == 'text':
-            dialog = Gtk.Dialog(title='添加文字', transient_for=self, modal=True)
-            dialog.add_buttons('取消', Gtk.ResponseType.CANCEL, '添加', Gtk.ResponseType.OK)
-            entry = Gtk.Entry(margin=12, activates_default=True, width_chars=32)
-            dialog.get_content_area().add(entry)
-            dialog.set_default_response(Gtk.ResponseType.OK)
-            dialog.show_all()
-            confirmed = dialog.run() == Gtk.ResponseType.OK
-            mark.text = entry.get_text().strip()
-            dialog.destroy()
-            if confirmed and mark.text:
-                self.marks.append(mark)
-                self.update_actions()
+            self.start_text(point)
         else:
-            self.preview = mark
+            self.preview = render.Mark(self.tool, [point], self.color_tuple(), self.sizes[self.tool])
         self.canvas.queue_draw()
         return True
 
@@ -175,19 +342,24 @@ class Editor(Gtk.ApplicationWindow):
             return False
         self.motion(canvas, event)
         if self.preview.tool == 'pen' or self.preview.points[0] != self.preview.points[-1]:
-            self.marks.append(self.preview)
+            self.record(self.preview)
         self.preview = None
         self.update_actions()
         self.canvas.queue_draw()
         return True
 
     def undo(self):
-        if self.marks:
-            self.marks.pop()
+        if self.text_editor is not None:
+            self.finish_text(cancel=True)
+            return
+        if self.history:
+            self.marks = self.history.pop()
             self.update_actions()
             self.canvas.queue_draw()
 
     def key_press(self, window, event):
+        if self.text_editor is not None and self.text_editor['view'].is_focus():
+            return False
         if not event.state & Gdk.ModifierType.CONTROL_MASK:
             return False
         action = {
@@ -204,6 +376,7 @@ class Editor(Gtk.ApplicationWindow):
 
     def copy(self):
         if self.picture:
+            self.finish_text()
             clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
             clipboard.set_image(render.flatten(self.picture, self.marks))
             clipboard.store()
@@ -212,6 +385,7 @@ class Editor(Gtk.ApplicationWindow):
     def save(self):
         if self.picture is None:
             return
+        self.finish_text()
         dialog = Gtk.FileChooserDialog(title='保存 PNG', transient_for=self,
                                        action=Gtk.FileChooserAction.SAVE)
         dialog.add_buttons('取消', Gtk.ResponseType.CANCEL, '保存', Gtk.ResponseType.ACCEPT)
@@ -230,6 +404,7 @@ class Editor(Gtk.ApplicationWindow):
                 self.app.error(error.message)
 
     def open_image(self):
+        self.finish_text()
         dialog = Gtk.FileChooserDialog(title='打开图片', transient_for=self)
         dialog.add_buttons('取消', Gtk.ResponseType.CANCEL, '打开', Gtk.ResponseType.ACCEPT)
         images = Gtk.FileFilter(name='图片')
@@ -241,6 +416,7 @@ class Editor(Gtk.ApplicationWindow):
             self.app.load_image(Gio.File.new_for_path(path))
 
     def paste_into_editor(self):
+        self.finish_text()
         self.app.clipboard_image(self.set_picture)
 
 
@@ -313,13 +489,16 @@ class ScreenPin(Gtk.Application):
                 stream.close(None)
             self.editor().set_picture(picture)
             self.show_editor()
+            return True
         except GLib.Error as error:
             self.error(error.message)
+            return False
 
     def capture(self):
         if self.capturing:
             return
         self.capturing = True
+        requested_at_ns = time.time_ns()
         self.hold()
         visible = self.window is not None and self.window.get_visible()
         if visible:
@@ -331,7 +510,26 @@ class ScreenPin(Gtk.Application):
                 if error:
                     self.error(error)
                 elif uri:
-                    self.load_image(Gio.File.new_for_uri(uri))
+                    file = Gio.File.new_for_uri(uri)
+                    identity = portal.capture_file_identity(file, requested_at_ns)
+                    if self.load_image(file):
+                        removed = False
+                        try:
+                            removed = identity is not None and portal.forget_capture(identity)
+                        except FileNotFoundError:
+                            removed = True
+                        except OSError:
+                            pass
+                        if removed:
+                            recent = Gtk.RecentManager.get_default()
+                            if recent is not None and recent.has_item(uri):
+                                try:
+                                    recent.remove_item(uri)
+                                except GLib.Error:
+                                    pass
+                            self.editor().status.set_text('截图已就绪 · 贴图、复制或保存')
+                        else:
+                            self.editor().status.set_text('截图已载入。GNOME 原图仍保留。')
                 elif visible:
                     self.show_editor()
             finally:
@@ -347,6 +545,7 @@ class ScreenPin(Gtk.Application):
 
     def pin_current(self):
         if self.window is not None and self.window.picture is not None:
+            self.window.finish_text()
             self.pin(render.flatten(self.window.picture, self.window.marks))
 
     def pin(self, picture):

@@ -26,6 +26,14 @@ def draw(cr, picture, marks):
     cr.restore()
 
 
+def text_layout(layout, mark):
+    font = Pango.FontDescription('Sans Bold')
+    font.set_absolute_size(mark.width * Pango.SCALE)
+    layout.set_font_description(font)
+    layout.set_text(mark.text, -1)
+    return layout
+
+
 def paint_mark(cr, picture, mark):
     (x, y), (end_x, end_y) = mark.points[0], mark.points[-1]
     cr.save()
@@ -34,11 +42,7 @@ def paint_mark(cr, picture, mark):
     cr.set_line_join(cairo.LINE_JOIN_ROUND)
     cr.set_line_cap(cairo.LINE_CAP_ROUND)
     if mark.tool == 'text':
-        layout = PangoCairo.create_layout(cr)
-        font = Pango.FontDescription('Sans Bold')
-        font.set_absolute_size(mark.width * 5 * Pango.SCALE)
-        layout.set_font_description(font)
-        layout.set_text(mark.text, -1)
+        layout = text_layout(PangoCairo.create_layout(cr), mark)
         cr.move_to(x, y)
         PangoCairo.show_layout(cr, layout)
     elif mark.tool == 'mosaic':
