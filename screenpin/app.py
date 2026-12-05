@@ -152,12 +152,12 @@ class Editor(Gtk.ApplicationWindow):
         self.add(self.overlay)
         self.update_actions()
 
-    def begin_selection(self, background, monitor, native_size=None):
+    def begin_selection(self, background, monitor):
         self.desktop_source = Gdk.cairo_surface_create_from_pixbuf(
             background, 1, None)
         self.capture_monitor = monitor
         self.background = background
-        self.native_size = native_size or (background.get_width(), background.get_height())
+        self.frame_size = (background.get_width(), background.get_height())
         self.panel.set_no_show_all(True)
         self.panel.hide()
         self.fullscreen_on_monitor(self.get_screen(), monitor)
@@ -166,26 +166,18 @@ class Editor(Gtk.ApplicationWindow):
 
     def desktop_transform(self):
         area = self.canvas.get_allocation()
-        w, h = self.native_size
+        w, h = self.frame_size
         scale = min(area.width / w, area.height / h)
         return scale, (area.width - w * scale) / 2, (area.height - h * scale) / 2
 
     def desktop_point(self, event):
         scale, x, y = self.desktop_transform()
-        return (max(0, min(self.native_size[0], (event.x - x) / scale)),
-                max(0, min(self.native_size[1], (event.y - y) / scale)))
+        return (max(0, min(self.frame_size[0], (event.x - x) / scale)),
+                max(0, min(self.frame_size[1], (event.y - y) / scale)))
 
     def crop_pixels(self, x, y, w, h):
-        source = self.background
-        sw, sh = source.get_width(), source.get_height()
-        if self.native_size == (sw, sh):
-            return source.new_subpixbuf(x, y, w, h)
-        # Resample only the selected pixels, at the same phase as a full resize.
-        nw, nh = self.native_size
-        result = GdkPixbuf.Pixbuf.new(source.get_colorspace(), source.get_has_alpha(),
-                                      source.get_bits_per_sample(), w, h)
-        source.scale(result, 0, 0, w, h, -x, -y, nw/sw, nh/sh, GdkPixbuf.InterpType.HYPER)
-        return result
+        # Selection, annotations and export all use the portal image's pixel grid.
+        return self.background.new_subpixbuf(x, y, w, h)
 
     def select_region(self, event):
         end = self.desktop_point(event)
@@ -263,7 +255,7 @@ class Editor(Gtk.ApplicationWindow):
         x,y,r,b = bounds
         end = self.desktop_point(event)
         dx,dy = (round(a-b) for a,b in zip(end,start))
-        w,h = self.native_size
+        w,h = self.frame_size
         if (i,j) == (1,1):
             dx,dy = max(-x,min(w-r,dx)), max(-y,min(h-b,dy))
             x,y,r,b = x+dx,y+dy,r+dx,b+dy
@@ -390,23 +382,15 @@ class Editor(Gtk.ApplicationWindow):
             cr.save()
             cr.translate(x, y)
             cr.scale(scale, scale)
-            # Use the original portal pixels for the display pass. The native-size
-            # crop remains the coordinate space for marks and exported files.
             source = self.desktop_source
-            cr.save()
-            cr.scale(self.native_size[0] / source.get_width(),
-                     self.native_size[1] / source.get_height())
             cr.set_source_surface(source, 0, 0)
             # Mutter downsamples the integer-scale GTK buffer for fractional
             # displays. Preserve source texels on expansion before that pass.
             device_scale = canvas.get_scale_factor() * scale
-            expanding = (self.native_size[0] * device_scale >= source.get_width()
-                         and self.native_size[1] * device_scale >= source.get_height())
-            cr.get_source().set_filter(cairo.FILTER_NEAREST if expanding else cairo.FILTER_BILINEAR)
+            cr.get_source().set_filter(cairo.FILTER_NEAREST if device_scale >= 1 else cairo.FILTER_BILINEAR)
             cr.get_source().set_extend(cairo.EXTEND_PAD)
             cr.rectangle(0, 0, source.get_width(), source.get_height())
             cr.fill()
-            cr.restore()
             cr.restore()
         if self.picture is None:
             if self.selection is not None:
@@ -998,17 +982,14 @@ class ScreenPin(Gtk.Application):
                 r = min(picture.get_width(), x + round(g.width * scale))
                 b = min(picture.get_height(), y + round(g.height * scale))
                 frame = picture.new_subpixbuf(x, y, r-x, b-y)
-                size = output_sizes.get((g.x, g.y))
-                if size and (size[0] > r-x+1 or size[1] > b-y+1):
-                    size = None
-                frames.append((i, frame, size))
+                frames.append((i, frame))
         else:
-            frames = [(0, picture, None)]
-        for i, frame, size in frames:
+            frames = [(0, picture)]
+        for i, frame in frames:
             selector = Editor(self)
             self.selectors.append(selector)
             selector.connect('destroy', self.selection_closed)
-            selector.begin_selection(frame, i, size)
+            selector.begin_selection(frame, i)
         self.selectors[0].present()
 
     def selection_closed(self, selector):

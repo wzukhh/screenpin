@@ -10,7 +10,7 @@ mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$stage/usr/share/screenpin/screenpin"
   "$stage/usr/share/doc/screenpin"
 cat > "$stage/DEBIAN/control" <<'CONTROL'
 Package: screenpin
-Version: 0.11.1
+Version: 0.11.2
 Section: graphics
 Priority: optional
 Architecture: all
@@ -32,4 +32,4 @@ cp data/*.svg "$stage/usr/share/icons/hicolor/scalable/apps/"
 cp LICENSE "$stage/usr/share/doc/screenpin/copyright"
 installed_size=$(du -sk "$stage/usr" | cut -f1)
 printf 'Installed-Size: %s\n' "$installed_size" >> "$stage/DEBIAN/control"
-dpkg-deb --root-owner-group --build "$stage" "$output_dir/screenpin_0.11.1_all.deb"
+dpkg-deb --root-owner-group --build "$stage" "$output_dir/screenpin_0.11.2_all.deb"
