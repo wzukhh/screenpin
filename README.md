@@ -16,12 +16,12 @@
 git clone https://github.com/wzukhh/screenpin.git
 cd screenpin
 sh build-deb.sh
-sudo apt install ./dist/screenpin_0.5.0_all.deb
+sudo apt install ./dist/screenpin_0.6.0_all.deb
 ```
 
 从应用菜单打开 **ScreenPin**。在“设置 → 键盘 → 自定义快捷键”中，可将 `screenpin --capture` 绑定到 F1，将 `screenpin --paste` 绑定到 F3。如果按键已被占用，可以换成其他可用的键。编辑窗口中的 Ctrl+C、Ctrl+S、Ctrl+T、Ctrl+Z 分别用于复制、保存、贴图和撤销。
 
-每次可在一块显示器内框选。若整张桌面截图的比例与 GNOME 报告的布局不符，ScreenPin 会在一块屏幕上显示完整桌面供框选。
+首次在 GNOME 共享对话框中选择希望截图的所有显示器。按一次 F1 即可在任一已授权显示器上框选。如果系统允许记住选择，下次会自动恢复。运行 `screenpin --choose-displays` 可重新选择。
 
 框选时会显示像素尺寸。松开后，浮动工具栏贴在选区下方，空间不足时移到上方。拖动选区内部可以移动选区，拖动八个控制点可以调整大小。选择标注工具后即可绘制。点击对勾完成并复制。
 
@@ -29,14 +29,14 @@ sudo apt install ./dist/screenpin_0.5.0_all.deb
 
 - 箭头和矩形用第一次单击定起点，移动预览，第二次单击定终点。滚轮调整预览或刚完成的标注粗细。复制或贴图成功后收起编辑界面。不同工具分别记住上次使用的数值。
 - 选中文字工具，点击截图即可输入。用 Enter 换行，Ctrl+Enter 完成，Esc 取消。点击已有的文字可继续编辑。
-- GNOME 的截图接口会生成中间 PNG。ScreenPin 读入后会清理本次临时原图，点「保存」才会保留编辑后的 PNG。
+- 每次截图在内存中读取每块授权屏的一帧，关闭共享会话后进入编辑。
 
 ## 开发
 
 依赖 Python 3、PyGObject、GTK 3、Cairo、Pango、GNOME 截图 Portal 和 XWayland。安装程序会配置软件包依赖。开发时也可运行：
 
 ```sh
-sudo apt install python3-gi python3-cairo python3-gi-cairo gir1.2-gtk-3.0 gir1.2-pango-1.0 xdg-desktop-portal-gnome xwayland wl-clipboard
+sudo apt install python3-gi python3-cairo python3-gi-cairo gir1.2-gtk-3.0 gir1.2-pango-1.0 xdg-desktop-portal-gnome xwayland wl-clipboard gir1.2-gstreamer-1.0 gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good
 /usr/bin/python3 -m screenpin
 sh build-deb.sh
 ```
@@ -59,12 +59,12 @@ Make sure Git is installed, then run:
 git clone https://github.com/wzukhh/screenpin.git
 cd screenpin
 sh build-deb.sh
-sudo apt install ./dist/screenpin_0.5.0_all.deb
+sudo apt install ./dist/screenpin_0.6.0_all.deb
 ```
 
 Open **ScreenPin** from the application menu. To add shortcuts, use **Settings → Keyboard → Custom Shortcuts** and bind `screenpin --capture` to F1 and `screenpin --paste` to F3, or choose available keys. In the editor, Ctrl+C copies, Ctrl+S saves, Ctrl+T pins, and Ctrl+Z undoes the last annotation.
 
-Select within one monitor per capture. If the desktop frame and monitor layout have different proportions, ScreenPin shows the whole frame on one monitor for selection.
+Select all desired monitors in the GNOME sharing dialog. Press F1 once and drag on any authorized monitor. ScreenPin restores the selection when the portal allows it. Run `screenpin --choose-displays` to select again.
 
 The selection shows its size in pixels. Release to reveal the floating toolbar below the selection, or above it near the screen edge. Drag inside with the move tool to reposition the selection, or drag one of eight handles to resize it. Choose a drawing tool to annotate. The check mark finishes and copies the result.
 
@@ -72,12 +72,12 @@ The selection shows its size in pixels. Release to reveal the floating toolbar b
 
 - Click once to start an arrow or rectangle, move to preview, and click again to finish. Scroll to change the width of the current or most recent stroke. Copying or pinning dismisses the editor. Arrow, rectangle, and freehand tools remember their widths independently.
 - Select the text tool and click the image to type in place. Enter adds a line, Ctrl+Enter confirms, and Esc cancels. Click existing text to edit it.
-- GNOME writes an intermediate PNG. After a successful import, ScreenPin removes that capture's original. Choose **Save** to keep the edited PNG.
+- ScreenPin reads one frame per authorized monitor into memory and closes the sharing session before opening the selection overlay.
 
 ### Development
 
 ```sh
-sudo apt install python3-gi python3-cairo python3-gi-cairo gir1.2-gtk-3.0 gir1.2-pango-1.0 xdg-desktop-portal-gnome xwayland wl-clipboard
+sudo apt install python3-gi python3-cairo python3-gi-cairo gir1.2-gtk-3.0 gir1.2-pango-1.0 xdg-desktop-portal-gnome xwayland wl-clipboard gir1.2-gstreamer-1.0 gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good
 /usr/bin/python3 -m screenpin
 sh build-deb.sh
 ```

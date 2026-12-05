@@ -1,50 +1,16 @@
-"""Capture through the public XDG Desktop Portal."""
+"""Read a single frame per authorized display through the ScreenCast portal."""
+from contextlib import ExitStack
 import os
 from pathlib import Path
-import re
-import stat
 import uuid
 
-from gi.repository import Gio, GLib
+import gi
+gi.require_version('Gst', '1.0')
+from gi.repository import Gio, GLib, Gst
 
 PORTAL = 'org.freedesktop.portal.Desktop'
 PATH = '/org/freedesktop/portal/desktop'
-
-
-def capture_file_identity(file, requested_at_ns):
-    """Recognize a fresh GNOME screenshot returned by our portal request."""
-    path = file.get_path()
-    pictures = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES)
-    if not path:
-        return None
-    path = Path(path)
-    pictures = Path(pictures or GLib.get_home_dir())
-    if (path.suffix.lower() != '.png'
-            or not re.search(r'\d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}', path.name)
-            or path.parent.is_symlink()
-            or path.parent.parent.resolve() != pictures.resolve()):
-        return None
-    try:
-        info = path.lstat()
-    except OSError:
-        return None
-    if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
-            and info.st_nlink == 1 and info.st_ctime_ns >= requested_at_ns):
-        return path, info
-    return None
-
-
-def forget_capture(identity):
-    """Remove only the portal output that was decoded by the editor."""
-    path, expected = identity
-    current = path.lstat()
-    fields = ('st_dev', 'st_ino', 'st_ctime_ns', 'st_mtime_ns', 'st_size')
-    if any(getattr(current, field) != getattr(expected, field) for field in fields):
-        return False
-    path.unlink()
-    return True
-
-
+CAST = 'org.freedesktop.portal.ScreenCast'
 APP_ID = 'io.github.wzukhh.ScreenPin'
 
 
@@ -65,58 +31,111 @@ def capture_connection():
     return bus
 
 
-def has_capture_permission(bus):
-    store = 'org.freedesktop.impl.portal.PermissionStore'
-    try:
-        reply = bus.call_sync(store, '/org/freedesktop/impl/portal/PermissionStore',
-                              store, 'GetPermission',
-                              GLib.Variant('(sss)', ('screenshot', 'screenshot', APP_ID)),
-                              None, Gio.DBusCallFlags.NONE, 3000, None)
-        return 'yes' in reply.unpack()[0]
-    except GLib.Error:
-        return False
-
-
-def screenshot(bus, callback):
+def request(bus, context, method, signature, args, options):
     token = 'screenpin_' + uuid.uuid4().hex
+    options['handle_token'] = GLib.Variant('s', token)
     sender = bus.get_unique_name()[1:].replace('.', '_')
-    expected = f'{PATH}/request/{sender}/{token}'
-    subscription = None
-    done = False
+    path = f'{PATH}/request/{sender}/{token}'
+    loop = GLib.MainLoop.new(context, False)
+    responses = []
 
-    def finish(uri=None, error=None):
-        nonlocal done
-        if done:
-            return
-        done = True
-        bus.signal_unsubscribe(subscription)
-        callback(uri, error)
+    def received(connection, name, object_path, interface, signal, parameters):
+        responses.append(parameters.unpack())
+        loop.quit()
 
-    def response(connection, sender_name, path, interface, signal, parameters):
-        if path != expected:
-            return
-        status, results = parameters.unpack()
-        if status == 0 and results.get('uri'):
-            finish(results['uri'])
-        elif status == 1:
-            finish()
-        else:
-            finish(error=f'GNOME 未提供截图（响应码 {status}）。可在设置 → 应用 → ScreenPin 中检查截图权限。')
+    sub = bus.signal_subscribe(PORTAL, 'org.freedesktop.portal.Request', 'Response',
+                               path, None, Gio.DBusSignalFlags.NONE, received)
+    timer = GLib.timeout_source_new_seconds(120)
+    timer.set_callback(lambda *_: loop.quit() or False)
+    timer.attach(context)
+    try:
+        reply = bus.call_sync(PORTAL, PATH, CAST, method,
+                              GLib.Variant(signature, (*args, options)), None,
+                              Gio.DBusCallFlags.NONE, 5000, None)
+        if reply.unpack()[0] != path:
+            raise ValueError('系统返回了意外的共享请求标识。')
+        loop.run()
+        if not responses:
+            raise ValueError('等待显示器授权超时，请重新按 F1。')
+        status, result = responses[0]
+        if status == 1:
+            raise InterruptedError()
+        if status:
+            raise ValueError(f'GNOME 未能完成 {method}（{status}）。')
+        return result
+    finally:
+        timer.destroy()
+        bus.signal_unsubscribe(sub)
 
-    def requested(connection, result, *unused):
-        try:
-            path, = connection.call_finish(result).unpack()
-            if path != expected:
-                finish(error='截图服务返回了意外的请求路径。')
-        except GLib.Error as error:
-            finish(error=error.message)
 
-    subscription = bus.signal_subscribe(
-        PORTAL, 'org.freedesktop.portal.Request', 'Response', expected, None,
-        Gio.DBusSignalFlags.NONE, response,
-    )
-    options = {'handle_token': GLib.Variant('s', token),
-               'interactive': GLib.Variant('b', False)}
-    bus.call(PORTAL, PATH, 'org.freedesktop.portal.Screenshot', 'Screenshot',
-             GLib.Variant('(sa{sv})', ('', options)), GLib.VariantType.new('(o)'),
-             Gio.DBusCallFlags.NONE, -1, None, requested)
+def grab_frames(bus, session, streams):
+    Gst.init(None)
+    pending = []
+    frames = []
+    with ExitStack() as cleanup:
+        for node, metadata in streams:
+            result, fds = bus.call_with_unix_fd_list_sync(
+                PORTAL, PATH, CAST, 'OpenPipeWireRemote',
+                GLib.Variant('(oa{sv})', (session, {})), None,
+                Gio.DBusCallFlags.NONE, 5000, None, None)
+            fd = fds.get(result.unpack()[0])
+            cleanup.callback(os.close, fd)
+            pipeline = Gst.parse_launch(
+                'pipewiresrc name=source num-buffers=1 ! videoconvert ! '
+                'video/x-raw,format=RGB ! gdkpixbufsink name=sink sync=false post-messages=false')
+            cleanup.callback(pipeline.set_state, Gst.State.NULL)
+            source = pipeline.get_by_name('source')
+            source.set_property('fd', fd)
+            if 'pipewire-serial' in metadata:
+                source.set_property('target-object', str(metadata['pipewire-serial']))
+            else:
+                source.set_property('path', str(node))
+            pipeline.set_state(Gst.State.PLAYING)
+            pending.append((metadata, pipeline))
+
+        for metadata, pipeline in pending:
+            message = pipeline.get_bus().timed_pop_filtered(
+                6 * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
+            if message is None:
+                raise ValueError('未及时收到桌面画面，请重新按 F1。')
+            if message.type == Gst.MessageType.ERROR:
+                raise ValueError(message.parse_error()[0].message)
+            picture = pipeline.get_by_name('sink').get_property('last-pixbuf')
+            if picture is None:
+                raise ValueError('未收到桌面画面。')
+            frames.append((metadata.get('position'), picture.copy()))
+    return frames
+
+
+def capture(choose=False):
+    context = GLib.MainContext.new()
+    token_file = Path(GLib.get_user_state_dir()) / 'screenpin' / 'display-token'
+    with ExitStack() as cleanup:
+        context.push_thread_default()
+        cleanup.callback(context.pop_thread_default)
+        bus = capture_connection()
+        cleanup.callback(bus.close_sync, None)
+        session = request(bus, context, 'CreateSession', '(a{sv})', (), {
+            'session_handle_token': GLib.Variant('s', 'sp_' + uuid.uuid4().hex)
+        })['session_handle']
+
+        def close_session():
+            try:
+                bus.call_sync(PORTAL, session, 'org.freedesktop.portal.Session', 'Close',
+                              None, None, Gio.DBusCallFlags.NONE, 2000, None)
+            except GLib.Error:
+                pass
+        cleanup.callback(close_session)
+        options = {'types': GLib.Variant('u', 1), 'multiple': GLib.Variant('b', True),
+                   'cursor_mode': GLib.Variant('u', 1), 'persist_mode': GLib.Variant('u', 2)}
+        if not choose and token_file.exists():
+            options['restore_token'] = GLib.Variant('s', token_file.read_text().strip())
+        request(bus, context, 'SelectSources', '(oa{sv})', (session,), options)
+        result = request(bus, context, 'Start', '(osa{sv})', (session, ''), {})
+        if result.get('restore_token'):
+            token_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            Gio.File.new_for_path(str(token_file)).replace_contents(
+                result['restore_token'].encode(), None, False, Gio.FileCreateFlags.PRIVATE, None)
+        if not result.get('streams'):
+            raise ValueError('GNOME 没有返回已授权的显示器。')
+        return grab_frames(bus, session, result['streams'])

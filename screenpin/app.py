@@ -9,7 +9,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-import time
+import threading
 
 import gi
 gi.require_version('Gtk', '3.0')
@@ -706,8 +706,8 @@ class ScreenPin(Gtk.Application):
 
     def do_command_line(self, command):
         args = command.get_arguments()[1:]
-        if args == ['--capture']:
-            self.capture()
+        if args in (['--capture'], ['--choose-displays']):
+            self.capture(choose=args == ['--choose-displays'])
         elif args == ['--paste']:
             had_window = self.window is not None and self.window.get_visible()
             self.show_editor()
@@ -740,50 +740,38 @@ class ScreenPin(Gtk.Application):
                 callback(picture)
         Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).request_image(received, None)
 
-    def load_image(self, file, selecting=False):
+    def load_image(self, file):
         try:
             stream = file.read(None)
             try:
                 picture = GdkPixbuf.Pixbuf.new_from_stream(stream, None)
             finally:
                 stream.close(None)
-            if selecting:
-                self.select_desktop(picture)
-            else:
-                editor = self.editor()
-                editor.background = editor.crop = None
-                editor.unfullscreen()
-                editor.panel.set_valign(Gtk.Align.END)
-                editor.set_picture(picture)
-                self.show_editor()
+            editor = self.editor()
+            editor.background = editor.crop = None
+            editor.unfullscreen()
+            editor.panel.set_valign(Gtk.Align.END)
+            editor.set_picture(picture)
+            self.show_editor()
             return True
         except (GLib.Error, ValueError) as error:
             self.error(str(error))
             return False
 
-    def select_desktop(self, picture):
+    def select_frames(self, captured):
         display = Gdk.Display.get_default()
-        geometries = [display.get_monitor(i).get_geometry() for i in range(display.get_n_monitors())]
-        if not geometries:
-            raise ValueError('未检测到显示器。')
-        left = min(g.x for g in geometries)
-        top = min(g.y for g in geometries)
-        width = max(g.x + g.width for g in geometries) - left
-        height = max(g.y + g.height for g in geometries) - top
-        if width <= 0 or height <= 0:
-            raise ValueError('无法读取显示器尺寸。')
-        scale = picture.get_width() / width
-        # GNOME normally returns a uniformly scaled logical desktop. For a
-        # different layout, keep all pixels accessible in a single overview.
-        if abs(height * scale - picture.get_height()) <= 2:
-            frames = []
-            for i, g in enumerate(geometries):
-                x, y = round((g.x-left)*scale), round((g.y-top)*scale)
-                r = min(picture.get_width(), round((g.x+g.width-left)*scale))
-                b = min(picture.get_height(), round((g.y+g.height-top)*scale))
-                frames.append((i, picture.new_subpixbuf(x, y, r-x, b-y)))
-        else:
-            frames = [(0, picture)]
+        monitors = {}
+        for index in range(display.get_n_monitors()):
+            geometry = display.get_monitor(index).get_geometry()
+            monitors[(geometry.x, geometry.y)] = index
+        frames = []
+        for position, frame in captured:
+            index = monitors.get(tuple(position)) if position is not None else None
+            if index is None and len(monitors) == len(captured) == 1:
+                index = 0
+            if index is None or any(existing == index for existing, _ in frames):
+                raise ValueError('显示器布局已改变。请运行 screenpin --choose-displays 重新选择。')
+            frames.append((index, frame))
         for i, frame in frames:
             selector = Editor(self)
             self.selectors.append(selector)
@@ -811,112 +799,45 @@ class ScreenPin(Gtk.Application):
         editor.connect('destroy', self.window_destroyed)
         editor.present()
 
-    def capture(self):
+    def capture(self, choose=False):
         if self.capturing or self.selectors:
             return
         self.capturing = True
-        requested_at_ns = time.time_ns()
         self.hold()
         visible = self.window is not None and self.window.get_visible()
         if visible:
             self.window.hide()
 
-        def complete(uri, error):
+        def complete(frames, error):
             self.capturing = False
             try:
                 if error:
                     self.error(error)
-                elif uri:
-                    file = Gio.File.new_for_uri(uri)
-                    identity = portal.capture_file_identity(file, requested_at_ns)
-                    if self.load_image(file, selecting=True):
-                        removed = False
-                        try:
-                            removed = identity is not None and portal.forget_capture(identity)
-                        except FileNotFoundError:
-                            removed = True
-                        except OSError:
-                            pass
-                        if removed:
-                            recent = Gtk.RecentManager.get_default()
-                            if recent is not None and recent.has_item(uri):
-                                try:
-                                    recent.remove_item(uri)
-                                except GLib.Error:
-                                    pass
-
+                elif frames:
+                    self.select_frames(frames)
                 elif visible:
                     self.show_editor()
+            except ValueError as exc:
+                self.error(str(exc))
             finally:
                 self.release()
+            return False
 
-        try:
-            bus = portal.capture_connection()
-        except GLib.Error as error:
-            complete(None, error.message)
-            return
-
-        def captured(uri, error):
+        def acquire():
             try:
-                complete(uri, error)
-            finally:
-                bus.close(None, None, None)
+                frames = portal.capture(choose)
+            except InterruptedError:
+                GLib.idle_add(complete, None, None)
+            except Exception as exc:
+                GLib.idle_add(complete, None, str(exc))
+            else:
+                GLib.idle_add(complete, frames, None)
 
         def start():
-            try:
-                portal.screenshot(bus, captured)
-            except GLib.Error as error:
-                captured(None, error.message)
-            return GLib.SOURCE_REMOVE
+            threading.Thread(target=acquire, daemon=True).start()
+            return False
 
-        if portal.has_capture_permission(bus):
-            GLib.timeout_add(180 if visible else 1, start)
-            return
-
-        # GNOME Shell compares the focused desktop ID with the portal caller
-        # before it will display the system permission dialog.
-        prompt = Gtk.MessageDialog(message_type=Gtk.MessageType.INFO,
-                                   text='允许 ScreenPin 获取桌面画面')
-        self.add_window(prompt)
-        prompt.format_secondary_text('点击继续，然后在 GNOME 的截图授权提示中选择允许。')
-        prompt.add_buttons('取消', Gtk.ResponseType.CANCEL, '继续', Gtk.ResponseType.OK)
-        pending = False
-
-        def authorized(uri, error):
-            prompt.destroy()
-            if not uri:
-                captured(None, error)
-                return
-            # The authorization window may be in this first frame. Capture
-            # again after it unmaps, so it cannot appear in the selection.
-            file = Gio.File.new_for_uri(uri)
-            identity = portal.capture_file_identity(file, requested_at_ns)
-            if identity:
-                try:
-                    portal.forget_capture(identity)
-                except OSError:
-                    pass
-            GLib.timeout_add(220, start)
-
-        def respond(dialog, response):
-            nonlocal pending
-            if pending:
-                return
-            if response != Gtk.ResponseType.OK:
-                dialog.destroy()
-                captured(None, None)
-                return
-            pending = True
-            dialog.set_response_sensitive(Gtk.ResponseType.OK, False)
-            dialog.set_response_sensitive(Gtk.ResponseType.CANCEL, False)
-            try:
-                portal.screenshot(bus, authorized)
-            except GLib.Error as error:
-                authorized(None, error.message)
-
-        prompt.connect('response', respond)
-        prompt.show_all()
-        prompt.present()
+        GLib.timeout_add(180 if visible else 1, start)
 
     def pin_current(self):
         if self.window is not None and self.window.picture is not None:

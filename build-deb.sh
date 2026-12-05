@@ -10,12 +10,12 @@ mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$stage/usr/share/screenpin/screenpin"
   "$stage/usr/share/doc/screenpin"
 cat > "$stage/DEBIAN/control" <<'CONTROL'
 Package: screenpin
-Version: 0.5.0
+Version: 0.6.0
 Section: graphics
 Priority: optional
 Architecture: all
 Maintainer: ScreenPin contributors <140227866+wzukhh@users.noreply.github.com>
-Depends: python3, python3-gi, python3-cairo, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-pango-1.0, xdg-desktop-portal-gnome, xwayland, wl-clipboard
+Depends: python3, python3-gi, python3-cairo, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-pango-1.0, xdg-desktop-portal-gnome, xwayland, wl-clipboard, gir1.2-gstreamer-1.0, gstreamer1.0-pipewire, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good
 Description: Screenshot editor and floating image tool for GNOME
  Capture through the GNOME portal, annotate screenshots, and pin images
  over normal desktop windows.
@@ -32,4 +32,4 @@ cp data/*.svg "$stage/usr/share/icons/hicolor/scalable/apps/"
 cp LICENSE "$stage/usr/share/doc/screenpin/copyright"
 installed_size=$(du -sk "$stage/usr" | cut -f1)
 printf 'Installed-Size: %s\n' "$installed_size" >> "$stage/DEBIAN/control"
-dpkg-deb --root-owner-group --build "$stage" "$output_dir/screenpin_0.5.0_all.deb"
+dpkg-deb --root-owner-group --build "$stage" "$output_dir/screenpin_0.6.0_all.deb"
