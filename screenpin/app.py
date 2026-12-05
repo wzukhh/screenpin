@@ -23,6 +23,7 @@ from screenpin import portal, render
 class Editor(Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title='ScreenPin')
+        self.set_decorated(False)
         self.set_default_size(960, 700)
         self.app = app
         self.picture = None
@@ -32,19 +33,22 @@ class Editor(Gtk.ApplicationWindow):
         self.tool = 'arrow'
         self.sizes = {'arrow': 4, 'rect': 4, 'pen': 4, 'text': 24, 'mosaic': 4}
         self.text_editor = None
-        self.status = Gtk.Label(label='选择截图，或从剪贴板打开一张图片。', xalign=0)
-
-        header = Gtk.HeaderBar(title='ScreenPin', show_close_button=True)
-        self.set_titlebar(header)
-        header.pack_start(self.button('截图', app.capture))
-        header.pack_start(self.button('打开图片', self.open_image))
+        self.status = Gtk.Label(label='按 Print Screen 或 F1 截图。', xalign=0)
         self.output_actions = [
             self.button('复制', self.copy),
-            self.button('保存 PNG', self.save),
+            self.button('保存', self.save),
             self.button('贴图', app.pin_current),
         ]
         self.toolbar = Gtk.Box(spacing=6, margin_start=12, margin_end=12,
                                margin_top=7, margin_bottom=7)
+        self.controls = Gtk.Box(spacing=6)
+        handle = Gtk.EventBox()
+        handle.add(Gtk.Label(label='⠿'))
+        handle.set_tooltip_text('拖动窗口')
+        handle.get_accessible().set_name('拖动窗口')
+        handle.connect('button-press-event', self.begin_drag)
+        self.toolbar.pack_start(handle, False, False, 0)
+        self.toolbar.pack_start(self.controls, False, False, 0)
         tools = Gtk.Box()
         tools.get_style_context().add_class('linked')
         first = None
@@ -66,33 +70,38 @@ class Editor(Gtk.ApplicationWindow):
             tools.pack_start(radio, False, False, 0)
             if first is None:
                 first = radio
-        self.toolbar.pack_start(tools, False, False, 0)
+        self.controls.pack_start(tools, False, False, 0)
         self.color = Gtk.ColorButton()
         red = Gdk.RGBA()
         red.parse('#e5484d')
         self.color.set_rgba(red)
         self.color.set_tooltip_text('标注颜色')
         self.color.connect('color-set', self.refresh_text_style)
-        self.toolbar.pack_start(self.color, False, False, 0)
+        self.controls.pack_start(self.color, False, False, 0)
         self.width_label = Gtk.Label(label='粗细')
-        self.toolbar.pack_start(self.width_label, False, False, 0)
+        self.controls.pack_start(self.width_label, False, False, 0)
         self.width = Gtk.SpinButton.new_with_range(1, 48, 1)
         self.width.set_value(4)
         self.width.set_width_chars(3)
-        self.width.set_tooltip_text('原图像素。也可在画布上按住 Ctrl 滚动。')
+        self.width.set_tooltip_text('原图像素。把鼠标放在画布上滚动也可调整。')
         self.width.connect('value-changed', self.change_size)
-        self.toolbar.pack_start(self.width, False, False, 0)
+        self.controls.pack_start(self.width, False, False, 0)
         for title, thin, font_size in [('小', 2, 16), ('中', 5, 24), ('大', 10, 36)]:
-            self.toolbar.pack_start(self.button(
+            self.controls.pack_start(self.button(
                 title, lambda line=thin, text=font_size:
                 self.width.set_value(text if self.tool == 'text' else line)
             ), False, False, 0)
         self.undo_button = self.button('撤销', self.undo)
-        self.toolbar.pack_start(self.undo_button, False, False, 0)
+        self.controls.pack_start(self.undo_button, False, False, 0)
+        close = Gtk.Button.new_from_icon_name('window-close-symbolic', Gtk.IconSize.BUTTON)
+        close.get_style_context().add_class('flat')
+        close.set_tooltip_text('关闭编辑器（Esc）')
+        close.get_accessible().set_name('关闭编辑器')
+        close.connect('clicked', lambda *_: self.close())
+        self.toolbar.pack_end(close, False, False, 0)
         for button in reversed(self.output_actions):
             self.toolbar.pack_end(button, False, False, 0)
         self.output_actions[-1].get_style_context().add_class('suggested-action')
-        header.pack_end(self.button('粘贴图片', self.paste_into_editor))
 
         self.canvas = Gtk.DrawingArea()
         self.canvas.add_events(Gdk.EventMask.BUTTON_PRESS_MASK |
@@ -123,6 +132,12 @@ class Editor(Gtk.ApplicationWindow):
         button.connect('clicked', lambda *_: callback())
         return button
 
+    def begin_drag(self, widget, event):
+        if event.button != 1:
+            return False
+        self.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
+        return True
+
     def select_tool(self, button, tool):
         if not button.get_active() or not hasattr(self, 'width') or self.tool == tool:
             return
@@ -135,10 +150,13 @@ class Editor(Gtk.ApplicationWindow):
 
     def change_size(self, spin):
         self.sizes[self.tool] = spin.get_value()
+        if self.preview is not None and self.preview.tool == self.tool:
+            self.preview.width = self.sizes[self.tool]
+            self.canvas.queue_draw()
         self.refresh_text_style()
 
     def scroll(self, canvas, event):
-        if not event.state & Gdk.ModifierType.CONTROL_MASK:
+        if self.picture is None:
             return False
         if event.direction == Gdk.ScrollDirection.SMOOTH:
             _, _, delta = event.get_scroll_deltas()
@@ -154,7 +172,7 @@ class Editor(Gtk.ApplicationWindow):
     def update_actions(self):
         for button in self.output_actions:
             button.set_sensitive(self.picture is not None)
-        self.toolbar.set_sensitive(self.picture is not None)
+        self.controls.set_sensitive(self.picture is not None)
         self.undo_button.set_sensitive(bool(self.history))
 
     def set_picture(self, picture):
@@ -236,7 +254,6 @@ class Editor(Gtk.ApplicationWindow):
         css = Gtk.CssProvider()
         view.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         frame = Gtk.ScrolledWindow(halign=Gtk.Align.START, valign=Gtk.Align.START)
-        frame.set_shadow_type(Gtk.ShadowType.IN)
         frame.add(view)
         self.text_editor = {'index': index, 'point': point, 'view': view,
                             'frame': frame, 'css': css}
@@ -360,6 +377,15 @@ class Editor(Gtk.ApplicationWindow):
     def key_press(self, window, event):
         if self.text_editor is not None and self.text_editor['view'].is_focus():
             return False
+        if event.keyval == Gdk.KEY_Escape:
+            if self.text_editor is not None:
+                self.finish_text(cancel=True)
+            elif self.preview is not None:
+                self.preview = None
+                self.canvas.queue_draw()
+            else:
+                self.close()
+            return True
         if not event.state & Gdk.ModifierType.CONTROL_MASK:
             return False
         action = {
@@ -368,6 +394,7 @@ class Editor(Gtk.ApplicationWindow):
             Gdk.KEY_s: self.save,
             Gdk.KEY_t: self.app.pin_current,
             Gdk.KEY_v: self.paste_into_editor,
+            Gdk.KEY_n: self.app.capture,
         }.get(Gdk.keyval_to_lower(event.keyval))
         if action:
             action()
@@ -403,18 +430,6 @@ class Editor(Gtk.ApplicationWindow):
             except GLib.Error as error:
                 self.app.error(error.message)
 
-    def open_image(self):
-        self.finish_text()
-        dialog = Gtk.FileChooserDialog(title='打开图片', transient_for=self)
-        dialog.add_buttons('取消', Gtk.ResponseType.CANCEL, '打开', Gtk.ResponseType.ACCEPT)
-        images = Gtk.FileFilter(name='图片')
-        images.add_pixbuf_formats()
-        dialog.add_filter(images)
-        path = dialog.get_filename() if dialog.run() == Gtk.ResponseType.ACCEPT else None
-        dialog.destroy()
-        if path:
-            self.app.load_image(Gio.File.new_for_path(path))
-
     def paste_into_editor(self):
         self.finish_text()
         self.app.clipboard_image(self.set_picture)
@@ -443,7 +458,10 @@ class ScreenPin(Gtk.Application):
         self.editor().present()
 
     def do_activate(self):
-        self.show_editor()
+        if self.window is None or self.window.picture is None:
+            self.capture()
+        else:
+            self.show_editor()
 
     def do_command_line(self, command):
         args = command.get_arguments()[1:]

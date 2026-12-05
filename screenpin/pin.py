@@ -24,8 +24,8 @@ class Pin(Gtk.Window):
         self.scale = min(1, 720 / image.get_width(), 540 / image.get_height())
         screen = self.get_screen()
         visual = screen.get_rgba_visual()
-        self.padding = 12 if visual is not None and screen.is_composited() else 1
-        if self.padding > 1:
+        self.padding = 12 if visual is not None and screen.is_composited() else 0
+        if self.padding:
             self.set_visual(visual)
             self.set_app_paintable(True)
         self.set_decorated(False)
@@ -55,7 +55,7 @@ class Pin(Gtk.Window):
         height = self.image.get_height() * self.scale
         padding = self.padding
         cr.save()
-        if padding > 1:
+        if padding:
             cr.set_operator(cairo.OPERATOR_SOURCE)
             cr.set_source_rgba(0, 0, 0, 0)
             cr.paint()
@@ -66,9 +66,6 @@ class Pin(Gtk.Window):
                 cr.set_source_rgba(0, 0, 0, 0.018 + (9 - spread) * 0.003)
                 cr.fill()
 
-        cr.rectangle(padding - 1, padding - 1, width + 2, height + 2)
-        cr.set_source_rgba(0.06, 0.07, 0.09, 0.88)
-        cr.fill()
         cr.translate(padding, padding)
         cr.rectangle(0, 0, width, height)
         cr.clip()
