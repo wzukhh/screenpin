@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Name=ScreenPin
+Comment=Capture, annotate, and pin images
+Comment[zh_CN]=截图、标注和置顶贴图
+Exec=screenpin
+Icon=io.github.wzukhh.ScreenPin
+Terminal=false
+Categories=Graphics;
+Actions=Capture;Paste;
+
+[Desktop Action Capture]
+Name=Capture
+Name[zh_CN]=截图
+Exec=screenpin --capture
+
+[Desktop Action Paste]
+Name=Pin clipboard image
+Name[zh_CN]=贴图
+Exec=screenpin --paste
