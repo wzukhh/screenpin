@@ -16,14 +16,14 @@
 git clone https://github.com/wzukhh/screenpin.git
 cd screenpin
 sh build-deb.sh
-sudo apt install ./dist/screenpin_0.9.0_all.deb
+sudo apt install ./dist/screenpin_0.10.0_all.deb
 ```
 
 从应用菜单打开 **ScreenPin**。在“设置 → 键盘 → 自定义快捷键”中，可将 `screenpin --capture` 绑定到 F1，将 `screenpin --paste` 绑定到 F3。如果按键已被占用，可以换成其他可用的键。编辑窗口中的 Ctrl+C、Ctrl+S、Ctrl+T、Ctrl+Z 分别用于复制、保存、贴图和撤销。
 
 每次可在一块显示器内框选。若整张桌面截图的比例与 GNOME 报告的布局不符，ScreenPin 会在一块屏幕上显示完整桌面供框选。
 
-框选时会显示像素尺寸。松开后，浮动工具栏贴在选区下方，空间不足时移到上方。拖动选区内部可以移动选区，拖动八个控制点可以调整大小。选择标注工具后即可绘制。点击对勾完成并复制。工具栏直接显示标注颜色和像素线宽，支持矩形和椭圆。GNOME 以统一缩放率合成桌面时，ScreenPin 根据显示器的实际输出尺寸校准画面，再按选区像素导出 PNG。贴图默认 100%，按 0 或使用右键菜单恢复原始大小。GNOME 在单次取图时可能闪屏。
+框选时会显示像素尺寸。松开后，浮动工具栏贴在选区下方，空间不足时移到上方。拖动选区内部可以移动选区，拖动八个控制点可以调整大小。选择标注工具后即可绘制。点击对勾完成并复制。工具栏直接显示标注颜色和像素线宽，支持矩形和椭圆。GNOME 以统一缩放率合成桌面时，ScreenPin 根据显示器的实际输出尺寸校准画面，再按选区像素导出 PNG。选区贴图保留原位及选区在桌面上的大小，以此为 100%；滚轮缩放时显示当前百分比。按 0 或使用右键菜单恢复原始大小。GNOME 在单次取图时可能闪屏。
 
 选区内 Esc 退出，F2 或 Enter 复制，F3 贴图。马赛克可先用滚轮或线宽控件设置笔刷直径，然后按住左键沿目标涂抹。
 
@@ -61,14 +61,14 @@ Make sure Git is installed, then run:
 git clone https://github.com/wzukhh/screenpin.git
 cd screenpin
 sh build-deb.sh
-sudo apt install ./dist/screenpin_0.9.0_all.deb
+sudo apt install ./dist/screenpin_0.10.0_all.deb
 ```
 
 Open **ScreenPin** from the application menu. To add shortcuts, use **Settings → Keyboard → Custom Shortcuts** and bind `screenpin --capture` to F1 and `screenpin --paste` to F3, or choose available keys. In the editor, Ctrl+C copies, Ctrl+S saves, Ctrl+T pins, and Ctrl+Z undoes the last annotation.
 
 Select within one monitor per capture. If the desktop frame and monitor layout have different proportions, ScreenPin shows the whole frame on one monitor for selection.
 
-The selection shows its size in pixels. Release to reveal the floating toolbar below the selection, or above it near the screen edge. Drag inside with the move tool to reposition the selection, or drag one of eight handles to resize it. Choose a drawing tool to annotate. The check mark finishes and copies the result. The toolbar shows the annotation color and pixel width and offers rectangles and ellipses. When GNOME composes the desktop at a common scale, ScreenPin uses each monitor’s active output resolution to calibrate its frame and exports the resulting crop in pixels. Pins start at 100%; press 0 or use the context menu to reset zoom. GNOME can flash during the single screenshot request.
+The selection shows its size in pixels. Release to reveal the floating toolbar below the selection, or above it near the screen edge. Drag inside with the move tool to reposition the selection, or drag one of eight handles to resize it. Choose a drawing tool to annotate. The check mark finishes and copies the result. The toolbar shows the annotation color and pixel width and offers rectangles and ellipses. When GNOME composes the desktop at a common scale, ScreenPin uses each monitor’s active output resolution to calibrate its frame and exports the resulting crop in pixels. Pins from a selection open at its desktop position and size (100%). Scrolling briefly shows the zoom percentage; press 0 or use the context menu to reset zoom. GNOME can flash during the single screenshot request.
 
 After selecting a region, Esc exits, F2 or Enter copies, and F3 pins. Set the mosaic brush diameter with the wheel or width control, then drag to paint.
 

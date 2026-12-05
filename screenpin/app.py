@@ -155,6 +155,7 @@ class Editor(Gtk.ApplicationWindow):
     def begin_selection(self, background, monitor, source=None):
         self.desktop_source = Gdk.cairo_surface_create_from_pixbuf(
             source if source is not None else background, 1, None)
+        self.capture_monitor = monitor
         self.background = background
         self.panel.set_no_show_all(True)
         self.panel.hide()
@@ -383,18 +384,13 @@ class Editor(Gtk.ApplicationWindow):
             cr.scale(self.background.get_width() / source.get_width(),
                      self.background.get_height() / source.get_height())
             cr.set_source_surface(source, 0, 0)
-            backing_scale = self.canvas.get_scale_factor() * scale * self.background.get_width() / source.get_width()
-            cr.get_source().set_filter(cairo.FILTER_NEAREST if backing_scale >= 1 else cairo.FILTER_BEST)
-            cr.paint()
-            cr.restore()
-            cr.rectangle(0, 0, self.background.get_width(), self.background.get_height())
-            bounds = self.bounds()
-            if bounds is not None:
-                left, top, right, bottom = bounds
-                cr.rectangle(left, top, right-left, bottom-top)
-            cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
-            cr.set_source_rgba(0, 0, 0, 0.48)
+            # Sample the frozen desktop once. Fractional nearest-neighbour
+            # expansion followed by compositor downsampling distorts fine text.
+            cr.get_source().set_filter(cairo.FILTER_BEST)
+            cr.get_source().set_extend(cairo.EXTEND_PAD)
+            cr.rectangle(0, 0, source.get_width(), source.get_height())
             cr.fill()
+            cr.restore()
             cr.restore()
         if self.picture is None:
             if self.selection is not None:
@@ -1056,10 +1052,23 @@ class ScreenPin(Gtk.Application):
         if self.window is not None and self.window.picture is not None:
             self.window.finish_text()
             self.window.commit_preview()
-            if self.pin(render.flatten(self.window.picture, self.window.marks)):
+            editor = self.window
+            placement = None
+            if editor.crop is not None:
+                scale, left, top = editor.transform()
+                area = editor.canvas.get_allocation()
+                monitor = editor.capture_monitor
+                placement = {
+                    'output': editor.get_screen().get_monitor_plug_name(monitor),
+                    'index': monitor,
+                    'rect': [left / area.width, top / area.height,
+                             editor.picture.get_width() * scale / area.width,
+                             editor.picture.get_height() * scale / area.height],
+                }
+            if self.pin(render.flatten(editor.picture, editor.marks), placement):
                 self.window.close()
 
-    def pin(self, picture):
+    def pin(self, picture, placement=None):
         if not os.environ.get('DISPLAY'):
             self.error('当前会话没有可用的 XWayland，无法自动置顶。')
             return False
@@ -1076,7 +1085,8 @@ class ScreenPin(Gtk.Application):
             with tempfile.NamedTemporaryFile(dir=self.pin_files.name, suffix='.png', delete=False) as image:
                 path = Path(image.name)
             picture.savev(str(path), 'png', [], [])
-            self.pin_process.stdin.write((json.dumps(str(path)) + '\n').encode())
+            payload = {'file': str(path), 'placement': placement}
+            self.pin_process.stdin.write((json.dumps(payload) + '\n').encode())
             self.pin_process.stdin.flush()
             if self.window is not None:
                 self.window.status.set_text('已贴图。右键可关闭贴图。')
