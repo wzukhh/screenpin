@@ -397,9 +397,12 @@ class Editor(Gtk.ApplicationWindow):
             cr.scale(self.native_size[0] / source.get_width(),
                      self.native_size[1] / source.get_height())
             cr.set_source_surface(source, 0, 0)
-            # Sample the frozen desktop once. Fractional nearest-neighbour
-            # expansion followed by compositor downsampling distorts fine text.
-            cr.get_source().set_filter(cairo.FILTER_BILINEAR)
+            # Mutter downsamples the integer-scale GTK buffer for fractional
+            # displays. Preserve source texels on expansion before that pass.
+            device_scale = canvas.get_scale_factor() * scale
+            expanding = (self.native_size[0] * device_scale >= source.get_width()
+                         and self.native_size[1] * device_scale >= source.get_height())
+            cr.get_source().set_filter(cairo.FILTER_NEAREST if expanding else cairo.FILTER_BILINEAR)
             cr.get_source().set_extend(cairo.EXTEND_PAD)
             cr.rectangle(0, 0, source.get_width(), source.get_height())
             cr.fill()
@@ -980,10 +983,20 @@ class ScreenPin(Gtk.Application):
         if abs(height * scale - picture.get_height()) <= 2:
             frames = []
             output_sizes = portal.output_pixel_sizes()
+            # The combined image size is rounded to whole pixels. Recover the
+            # unrounded compositor scale before mapping each monitor origin.
+            known_scales = [min(size[0] / g.width, size[1] / g.height)
+                            for g in geometries if (size := output_sizes.get((g.x, g.y)))]
+            if known_scales:
+                candidate = max(known_scales)
+                if (abs(width * candidate - picture.get_width()) < 1
+                        and abs(height * candidate - picture.get_height()) < 1):
+                    scale = candidate
             for i, g in enumerate(geometries):
-                x, y = round((g.x-left)*scale), round((g.y-top)*scale)
-                r = min(picture.get_width(), round((g.x+g.width-left)*scale))
-                b = min(picture.get_height(), round((g.y+g.height-top)*scale))
+                x = math.floor((g.x - left) * scale + 1e-7)
+                y = math.floor((g.y - top) * scale + 1e-7)
+                r = min(picture.get_width(), x + round(g.width * scale))
+                b = min(picture.get_height(), y + round(g.height * scale))
                 frame = picture.new_subpixbuf(x, y, r-x, b-y)
                 size = output_sizes.get((g.x, g.y))
                 if size and (size[0] > r-x+1 or size[1] > b-y+1):
